@@ -23,6 +23,10 @@ def create_database_engine(settings: Settings) -> Engine:
             pool_timeout=settings.db_pool_timeout_seconds,
             pool_recycle=settings.db_pool_recycle_seconds,
         )
+        if database_url.startswith("postgresql"):
+            engine_kwargs["connect_args"] = {
+                "connect_timeout": settings.db_connect_timeout_seconds,
+            }
 
     engine = create_engine(database_url, **engine_kwargs)
     if database_url.startswith("sqlite"):

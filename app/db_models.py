@@ -76,7 +76,7 @@ class ApprovalRequest(SQLModel, table=True):
     revision_id: int = Field(foreign_key="voucherrevision.id", unique=True, index=True)
     requested_by_id: int = Field(foreign_key="user.id", index=True)
     status: str = Field(default="pending", index=True)
-    reviewed_by_id: int | None = Field(default=None, foreign_key="user.id")
+    reviewed_by_id: int | None = Field(default=None, foreign_key="user.id", index=True)
     review_comment: str | None = None
     requested_at: datetime = Field(default_factory=utc_now)
     decided_at: datetime | None = None

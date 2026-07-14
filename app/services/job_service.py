@@ -1,7 +1,9 @@
 import hashlib
+import json
 import logging
 import time
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_
@@ -41,6 +43,11 @@ class JobDeleteFinalizeError(RuntimeError):
 
 class JobBusyError(RuntimeError):
     """Raised when an in-flight producer still owns the Job."""
+
+
+RetentionDeleteOutcome = Literal["deleted", "missing", "ineligible", "protected"]
+DeletionReason = Literal["manual_delete", "retention_expired", "stale_deletion_recovery"]
+_DELETION_REASONS = {"manual_delete", "retention_expired", "stale_deletion_recovery"}
 
 
 def _validate_request(request: ExtractionRequest) -> None:
@@ -259,7 +266,7 @@ def create_document_job(
 
 def get_job_for_user(session: Session, job_id: int, user: User) -> AnalysisJob | None:
     statement = select(AnalysisJob).where(AnalysisJob.id == job_id)
-    if user.is_approver and not user.is_admin:
+    if user.is_approver:
         reviewable_jobs = select(VoucherRevision.job_id).join(
             ApprovalRequest,
             ApprovalRequest.revision_id == VoucherRevision.id,
@@ -273,19 +280,19 @@ def get_job_for_user(session: Session, job_id: int, user: User) -> AnalysisJob |
                 AnalysisJob.id.in_(reviewable_jobs),
             )
         )
-    elif not user.is_admin:
+    else:
         statement = statement.where(AnalysisJob.user_id == user.id)
     return session.exec(statement).first()
 
 
-def get_job_for_owner_or_admin(
+def get_job_for_owner(
     session: Session,
     job_id: int,
     user: User,
     *,
     for_update: bool = False,
 ) -> AnalysisJob | None:
-    """Return a Job for destructive actions without inheriting reviewer access."""
+    """Return an owner-scoped Job without inheriting admin or reviewer access."""
     if for_update:
         locked_user = session.exec(
             select(User)
@@ -296,9 +303,10 @@ def get_job_for_owner_or_admin(
         if locked_user is None or not locked_user.is_active:
             return None
         user = locked_user
-    statement = select(AnalysisJob).where(AnalysisJob.id == job_id)
-    if not user.is_admin:
-        statement = statement.where(AnalysisJob.user_id == user.id)
+    statement = select(AnalysisJob).where(
+        AnalysisJob.id == job_id,
+        AnalysisJob.user_id == user.id,
+    )
     if for_update:
         statement = statement.execution_options(populate_existing=True).with_for_update()
     return session.exec(statement).first()
@@ -356,40 +364,55 @@ def recover_stale_jobs(
     return len(jobs)
 
 
-def delete_job(
+def _lock_active_actor(
     session: Session,
-    storage: StorageBackend,
-    job: AnalysisJob,
     actor_user_id: int | None,
-) -> None:
-    if actor_user_id is not None:
-        actor = session.exec(
-            select(User)
-            .where(User.id == actor_user_id)
-            .execution_options(populate_existing=True)
-            .with_for_update()
-        ).one_or_none()
-        if actor is None or not actor.is_active:
-            raise ValueError("active actor is required")
-    locked_job = session.exec(
-        select(AnalysisJob)
-        .where(AnalysisJob.id == job.id)
+    *,
+    require_admin: bool,
+) -> User | None:
+    if actor_user_id is None:
+        return None
+    actor = session.exec(
+        select(User)
+        .where(User.id == actor_user_id)
         .execution_options(populate_existing=True)
         .with_for_update()
     ).one_or_none()
-    if locked_job is None:
-        return
-    if locked_job.status in {"pending", "processing"}:
+    if actor is None or not actor.is_active or (require_admin and not actor.is_admin):
         session.rollback()
-        raise JobBusyError
+        message = "active admin actor is required" if require_admin else "active actor is required"
+        raise ValueError(message)
+    return actor
 
-    revision_id = session.exec(
-        select(VoucherRevision.id).where(VoucherRevision.job_id == locked_job.id)
-    ).first()
-    if revision_id is not None:
+
+def _has_revision(session: Session, job_id: int) -> bool:
+    return session.exec(
+        select(VoucherRevision.id).where(VoucherRevision.job_id == job_id)
+    ).first() is not None
+
+
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _delete_locked_job(
+    session: Session,
+    storage: StorageBackend,
+    locked_job: AnalysisJob,
+    actor_user_id: int | None,
+    reason_code: DeletionReason,
+) -> None:
+    if reason_code not in _DELETION_REASONS:
         session.rollback()
-        raise WorkflowProtectedJobError
-
+        raise ValueError("invalid deletion reason")
+    metadata_json = json.dumps(
+        {"reason_code": reason_code},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     locked_job_id = int(locked_job.id)
     objects = []
     if locked_job.source_object_key:
@@ -411,9 +434,10 @@ def delete_job(
                 actor_user_id=actor_user_id,
                 action="job.deletion_started",
                 subject_type="analysis_job",
-                subject_id=int(locked_job.id),
+                subject_id=locked_job_id,
                 before_state=previous_status,
                 after_state="deleting",
+                metadata_json=metadata_json,
             )
         )
         session.commit()
@@ -459,6 +483,7 @@ def delete_job(
             subject_id=locked_job_id,
             before_state="deleting",
             after_state="deleted",
+            metadata_json=metadata_json,
         )
     )
     try:
@@ -471,6 +496,74 @@ def delete_job(
         )
         raise JobDeleteFinalizeError from exc
     logger.info("job_deleted", extra={"job_id": locked_job_id})
+
+
+def delete_job(
+    session: Session,
+    storage: StorageBackend,
+    job: AnalysisJob,
+    actor_user_id: int | None,
+    *,
+    reason_code: DeletionReason = "manual_delete",
+) -> None:
+    _lock_active_actor(session, actor_user_id, require_admin=False)
+    locked_job = session.exec(
+        select(AnalysisJob)
+        .where(AnalysisJob.id == job.id)
+        .execution_options(populate_existing=True)
+        .with_for_update()
+    ).one_or_none()
+    if locked_job is None:
+        session.rollback()
+        return
+    if locked_job.status in {"pending", "processing"}:
+        session.rollback()
+        raise JobBusyError
+
+    if _has_revision(session, int(locked_job.id)):
+        session.rollback()
+        raise WorkflowProtectedJobError
+
+    _delete_locked_job(session, storage, locked_job, actor_user_id, reason_code)
+
+
+def delete_job_if_retention_eligible(
+    session: Session,
+    storage: StorageBackend,
+    job_id: int,
+    actor_user_id: int,
+    cutoff: datetime,
+) -> RetentionDeleteOutcome:
+    """Delete only when the complete retention predicate still holds under lock."""
+    _lock_active_actor(session, actor_user_id, require_admin=True)
+    locked_job = session.exec(
+        select(AnalysisJob)
+        .where(AnalysisJob.id == job_id)
+        .execution_options(populate_existing=True)
+        .with_for_update()
+    ).one_or_none()
+    if locked_job is None:
+        session.rollback()
+        return "missing"
+    terminal_at = locked_job.completed_at or locked_job.created_at
+    if (
+        locked_job.status not in {"completed", "failed"}
+        or _as_utc(terminal_at) >= _as_utc(cutoff)
+    ):
+        session.rollback()
+        return "ineligible"
+    if _has_revision(session, int(locked_job.id)):
+        session.rollback()
+        return "protected"
+
+    _delete_locked_job(
+        session,
+        storage,
+        locked_job,
+        actor_user_id,
+        "retention_expired",
+    )
+    return "deleted"
 
 
 def recover_stale_deletions(
@@ -494,7 +587,13 @@ def recover_stale_deletions(
         if job is None:
             continue
         try:
-            delete_job(session, storage, job, actor_user_id=None)
+            delete_job(
+                session,
+                storage,
+                job,
+                actor_user_id=None,
+                reason_code="stale_deletion_recovery",
+            )
         except (StorageDeleteError, JobDeleteFinalizeError, WorkflowProtectedJobError):
             continue
         completed += 1

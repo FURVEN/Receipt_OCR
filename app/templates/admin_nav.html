@@ -1,0 +1,6 @@
+<nav class="admin-nav" aria-label="관리자 메뉴">
+  <a href="/admin/operations" {% if request.url.path == '/admin/operations' %}aria-current="page"{% endif %}>운영 현황</a>
+  <a href="/admin" {% if request.url.path == '/admin' %}aria-current="page"{% endif %}>사용자 관리</a>
+  <a href="/admin/audit" {% if request.url.path == '/admin/audit' %}aria-current="page"{% endif %}>감사 기록</a>
+  <a href="/admin/retention" {% if request.url.path.startswith('/admin/retention') %}aria-current="page"{% endif %}>보존 정리</a>
+</nav>

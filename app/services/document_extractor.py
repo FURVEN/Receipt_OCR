@@ -289,10 +289,18 @@ class ProviderDocumentExtractor:
         ocr: OcrProvider,
         llm: LlmProvider,
         max_text_chars: int = 100_000,
+        ocr_provider_name: str | None = None,
+        llm_provider_name: str | None = None,
     ):
         self.ocr = ocr
         self.llm = llm
         self.max_text_chars = max_text_chars
+        self.ocr_provider_name = ocr_provider_name or ocr.__class__.__name__.removesuffix(
+            "OcrProvider"
+        ).lower()
+        self.llm_provider_name = llm_provider_name or llm.__class__.__name__.removesuffix(
+            "LlmProvider"
+        ).lower()
 
     def extract(self, request: ExtractionRequest) -> ExtractedDocument:
         return self.extract_outcome(request).document
@@ -302,17 +310,19 @@ class ProviderDocumentExtractor:
         ocr_provider = "none"
         if raw_text is None:
             raw_text = self.ocr.extract_text(request)
-            ocr_provider = self.ocr.__class__.__name__.removesuffix("OcrProvider").lower()
+            ocr_provider = self.ocr_provider_name
         if not raw_text.strip():
             raise ValueError("raw_text is empty")
         if len(raw_text) > self.max_text_chars:
             raise ExtractionUnavailableError("OCR 텍스트 길이 제한을 초과했습니다")
         if isinstance(self.llm, FallbackLlmProvider):
             document, fallback_used, llm_provider = self.llm.structure_with_metadata(raw_text)
+            if not fallback_used:
+                llm_provider = self.llm_provider_name
         else:
             document = self.llm.structure(raw_text)
             fallback_used = False
-            llm_provider = self.llm.__class__.__name__.removesuffix("LlmProvider").lower()
+            llm_provider = self.llm_provider_name
         return ExtractionOutcome(
             document=document,
             ocr_provider=ocr_provider,
@@ -389,4 +399,6 @@ def get_document_extractor(
         ocr_factory(settings, ocr_client),
         llm_factory(settings, llm_client),
         settings.max_ocr_text_chars,
+        ocr_provider_name=settings.ocr_provider,
+        llm_provider_name=settings.llm_provider,
     )
