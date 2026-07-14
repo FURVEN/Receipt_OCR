@@ -1,6 +1,6 @@
 # Private Beta Deployment Plan
 
-Google Cloud Run에 FastAPI 단일 컨테이너를 배포하고, Supabase Postgres와 S3 호환 비공개 Storage를 연결하는 절차다. 기본 배포는 동기 Mock 분석이며, Phase 2 OpenAI 문서 추출은 환경변수로 명시적으로 활성화한다.
+Google Cloud Run에 FastAPI 단일 컨테이너를 배포하고, Supabase Postgres와 S3 호환 비공개 Storage를 연결하는 절차다. 기본 배포는 동기 Mock 분석이며, Phase 2 OCR과 LLM Provider는 각각 환경변수로 명시적으로 활성화한다.
 
 ## 1. 환경변수
 
@@ -19,12 +19,17 @@ Google Cloud Run에 FastAPI 단일 컨테이너를 배포하고, Supabase Postgr
 | `JOB_DAILY_LIMIT` | 아니요 | `20` | 사용자당 UTC 일일 Job 한도 |
 | `MAX_UPLOAD_BYTES` | 아니요 | `1000000` | `.txt` 업로드 최대 바이트 |
 | `MAX_DOCUMENT_BYTES` | 아니요 | `10000000` | 이미지/PDF 업로드 최대 바이트 |
-| `EXTRACTOR_MODE` | 아니요 | `mock` | `openai`일 때만 외부 추출 활성화 |
-| `OPENAI_API_KEY` | OpenAI 모드만 | 빈 값 | Secret Manager로 주입하는 OpenAI API 키 |
-| `OPENAI_MODEL` | 아니요 | `gpt-5.6-sol` | Phase 2 승인 모델 |
-| `OPENAI_TIMEOUT_SECONDS` | 아니요 | `45` | 동기 추출 요청 제한 시간(초) |
+| `OCR_PROVIDER` | 아니요 | `mock` | `clova`일 때 CLOVA OCR 활성화 |
+| `CLOVA_OCR_INVOKE_URL` | CLOVA OCR만 | 빈 값 | OCR Domain의 비공개 Invoke URL |
+| `CLOVA_OCR_SECRET` | CLOVA OCR만 | 빈 값 | OCR Domain Secret Key |
+| `OCR_TIMEOUT_SECONDS` | 아니요 | `45` | OCR 요청 제한 시간(초) |
+| `LLM_PROVIDER` | 아니요 | `mock` | `hyperclova`일 때 CLOVA Studio 활성화 |
+| `LLM_MODEL` | 아니요 | `HCX-DASH-002` | 한국어 경량 구조화 기본 모델 |
+| `LLM_BASE_URL` | 아니요 | CLOVA Studio URL | Provider endpoint; 자체 호스팅 adapter 추가 시 별도 factory 권장 |
+| `CLOVA_STUDIO_API_KEY` | HyperCLOVA만 | 빈 값 | CLOVA Studio API 키 |
+| `LLM_TIMEOUT_SECONDS` | 아니요 | `30` | LLM 요청 제한 시간(초) |
 
-`SECRET_KEY`, DB 비밀번호, 초대코드, S3 키, `OPENAI_API_KEY`는 이미지나 저장소에 넣지 않는다. Cloud Run 환경변수 또는 Secret Manager 참조로 주입한다.
+`SECRET_KEY`, DB 비밀번호, 초대코드, S3 키, OCR/LLM 자격증명은 이미지나 저장소에 넣지 않는다. Cloud Run 환경변수 또는 Secret Manager 참조로 주입한다.
 
 ## 2. 사전 준비
 
@@ -67,11 +72,11 @@ gcloud run deploy receipt-beta \
   --allow-unauthenticated \
   --min-instances 0 \
   --max-instances 3 \
-  --set-env-vars APP_ENV=prod,STORAGE_BACKEND=s3,JOB_DAILY_LIMIT=20,MAX_UPLOAD_BYTES=1000000,MAX_DOCUMENT_BYTES=10000000,EXTRACTOR_MODE=mock \
+  --set-env-vars APP_ENV=prod,STORAGE_BACKEND=s3,JOB_DAILY_LIMIT=20,MAX_UPLOAD_BYTES=1000000,MAX_DOCUMENT_BYTES=10000000,OCR_PROVIDER=mock,LLM_PROVIDER=mock \
   --set-secrets DATABASE_URL=receipt-database-url:latest,SECRET_KEY=receipt-secret-key:latest,INVITE_CODE=receipt-invite-code:latest,S3_ENDPOINT_URL=receipt-s3-endpoint:latest,S3_BUCKET=receipt-s3-bucket:latest,S3_ACCESS_KEY_ID=receipt-s3-access-key:latest,S3_SECRET_ACCESS_KEY=receipt-s3-secret-key:latest
 ```
 
-OpenAI 모드를 승인한 배포에서만 `EXTRACTOR_MODE=openai`, `OPENAI_MODEL=gpt-5.6-sol`을 환경변수에 추가하고 `OPENAI_API_KEY=receipt-openai-api-key:latest`를 Secret Manager 참조에 추가한다. 키가 없는 상태에서 모드만 켜도 서버는 시작되지만 이미지/PDF Job은 안전하게 실패한다.
+CLOVA 조합을 승인한 배포에서 `OCR_PROVIDER=clova`, `LLM_PROVIDER=hyperclova`, `LLM_MODEL=HCX-DASH-002`를 환경변수에 추가하고 `CLOVA_OCR_INVOKE_URL`, `CLOVA_OCR_SECRET`, `CLOVA_STUDIO_API_KEY`를 Secret Manager 참조로 주입한다. OCR 또는 LLM은 한쪽만 활성화할 수도 있다. OCR 자격증명이 없는 상태에서 이미지/PDF Job은 안전하게 실패하고, LLM 자격증명이 없거나 호출이 실패하면 Mock 구조화기로 되돌아간다.
 
 Cloud Run 인증을 공개로 두는 이유는 애플리케이션의 초대코드·세션 로그인을 사용하기 때문이다. `/health` 외 기능 라우트는 앱 인증을 요구한다. `min-instances=0`으로 유휴 과금을 줄인다.
 
@@ -81,7 +86,7 @@ Cloud Run 인증을 공개로 두는 이유는 애플리케이션의 초대코�
 curl -f https://SERVICE_URL/health
 ```
 
-가입 → 로그인 → 텍스트/.txt Job → Dashboard → 상세 → Excel → 삭제까지 별도의 베타 계정으로 스모크 테스트한다. OpenAI 모드에서는 개인정보가 제거된 승인 샘플 이미지와 PDF를 각각 1건만 추가 확인한다. 다른 계정에서 해당 Job URL이 404인지도 확인한다.
+가입 → 로그인 → 텍스트/.txt Job → Dashboard → 상세 → Excel → 삭제까지 별도의 베타 계정으로 스모크 테스트한다. 외부 Provider 모드에서는 개인정보가 제거된 승인 샘플 이미지와 PDF를 각각 1건만 추가 확인한다. 다른 계정에서 해당 Job URL이 404인지도 확인한다.
 
 ## 6. 최초 관리자
 
@@ -113,5 +118,5 @@ gcloud run services update-traffic receipt-beta --region asia-northeast3 --to-re
 - 버킷 공개 설정과 자격증명 권한을 정기 점검한다.
 - Job 삭제 시 source와 Excel 객체가 함께 삭제되는지 확인한다.
 - 로그에는 Job id, 상태, 처리 메타데이터만 남기고 `raw_text`와 추출 결과 원문을 기록하지 않는다.
-- 실제 영수증에는 개인정보가 있을 수 있으므로 베타 사용자와 OpenAI 전송, 보존·삭제 정책을 사전에 합의한다.
-- OpenAI 사용량과 비용 한도를 설정하고, 예상치 못한 증가 시 `EXTRACTOR_MODE=mock`으로 새 리비전을 배포한다.
+- 실제 영수증에는 개인정보가 있을 수 있으므로 베타 사용자와 OCR 문서 전송, LLM 텍스트 전송, 보존·삭제 정책을 사전에 합의한다.
+- CLOVA OCR 호출량과 HyperCLOVA X 토큰 비용 한도를 각각 설정한다. 예상치 못한 증가 시 `OCR_PROVIDER=mock`, `LLM_PROVIDER=mock`으로 새 리비전을 배포한다.

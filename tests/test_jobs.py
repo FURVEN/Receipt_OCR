@@ -5,7 +5,7 @@ from sqlmodel import Session, select
 from app.db_models import AnalysisJob
 from app.main import app, get_document_extractor_backend, settings
 from app.models import ExtractedDocument
-from app.services.openai_extractor import ExtractionRequest
+from app.services.document_extractor import ExtractionRequest
 
 
 def test_create_text_job_redirects_to_detail(user_client, samples):
