@@ -7,11 +7,15 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
     app_env: str = "dev"
-    extractor_mode: str = "mock"
-    anthropic_api_key: str | None = None
-    openai_api_key: str | None = None
-    openai_model: str = "gpt-5.6-sol"
-    openai_timeout_seconds: float = 45.0
+    ocr_provider: str = "mock"
+    clova_ocr_invoke_url: str | None = None
+    clova_ocr_secret: str | None = None
+    ocr_timeout_seconds: float = 45.0
+    llm_provider: str = "mock"
+    llm_model: str = "HCX-DASH-002"
+    llm_base_url: str = "https://clovastudio.stream.ntruss.com"
+    clova_studio_api_key: str | None = None
+    llm_timeout_seconds: float = 30.0
     database_url: str = "sqlite:///./app.db"
     secret_key: str = "dev-secret-change-me"
     invite_code: str = "beta-invite"

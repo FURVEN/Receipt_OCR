@@ -4,7 +4,13 @@ from sqlmodel import Session, col, func, select
 
 from app.db_models import AnalysisJob, User
 from app.services.analyzer import analyze_extracted
-from app.services.openai_extractor import DocumentExtractor, ExtractionRequest, MockDocumentExtractor
+from app.services.document_extractor import (
+    DocumentExtractor,
+    ExtractionRequest,
+    MockLlmProvider,
+    ProviderDocumentExtractor,
+    UnavailableOcrProvider,
+)
 from app.storage import StorageBackend
 
 
@@ -19,7 +25,7 @@ def create_job(
         session,
         user_id,
         ExtractionRequest(raw_text=raw_text),
-        MockDocumentExtractor(),
+        ProviderDocumentExtractor(UnavailableOcrProvider(), MockLlmProvider()),
         source_type,
         original_filename,
     )

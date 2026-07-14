@@ -18,7 +18,7 @@ from app.db_models import AnalysisJob, User
 from app.models import VoucherAnalysisResult
 from app.services.excel_exporter import ExcelExporter
 from app.services.job_service import count_jobs_today, create_document_job, delete_job, get_job_for_user, list_jobs
-from app.services.openai_extractor import (
+from app.services.document_extractor import (
     DocumentExtractor,
     ExtractionRequest,
     get_document_extractor,
@@ -35,7 +35,6 @@ DOCUMENT_MEDIA_TYPES = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
     ".pdf": "application/pdf",
 }
 
@@ -270,7 +269,7 @@ async def create_job_route(
                 user,
                 session,
                 raw_text=raw_text,
-                error="txt, PNG, JPEG, WebP, PDF 파일만 업로드할 수 있습니다",
+                error="txt, PNG, JPEG, PDF 파일만 업로드할 수 있습니다",
                 status_code=400,
             )
         size_limit = settings.max_upload_bytes if source_extension == ".txt" else settings.max_document_bytes
