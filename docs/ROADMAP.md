@@ -87,6 +87,14 @@
 - **완료 기준**: 승인된 정확한 Revision만 앱 내부 dry-run 검증되고 중복 요청이 1건으로 수렴하며 모든 상태가 감사 이벤트에 기록된다. 외부 시스템에는 전송하지 않는다.
 - **상세 티켓**: `docs/IMPLEMENTATION_TICKETS_PHASE3_4.md` P4-T1~T4, 확장 계약은 `docs/INTEGRATION_GUIDE.md`.
 
+### Phase 5: Pre-Beta Operations — 구현 중
+
+- **목표**: 사용자 피드백을 기다리는 동안 배포 오설정·중단 작업·데이터 보존·감사 추적을 운영자가 안전하게 발견하고 조치할 수 있게 한다.
+- **포함**: append-only 사용량 원장과 삭제 불변 quota, 관리자 운영 집계, safe audit cursor, 개발용/운영용 실행 상태 경고, 미승인 데이터 보존기간 preview·batch purge, deep preflight CLI, DB/S3 timeout 예산, 컨테이너 runtime smoke.
+- **제외**: 승인 Revision 자료의 자동 만료/redaction, audit CSV·자유 검색, 실제 Provider 문서 전송 점검, GET/startup 자동 정리, 외부 ERP/RPA 호출.
+- **완료 기준**: 원문·시크릿 없이 운영 이상을 확인하고, 오래된 미승인 terminal Job만 CSRF·재확인·row lock·durable 삭제로 정리하며, migration→preflight→runtime smoke가 CI에서 통과한다.
+- **상세 티켓**: `docs/IMPLEMENTATION_TICKETS_PHASE5.md` P5-T0~T5.
+
 ---
 
 ## 3. 문서 재작성 계획
