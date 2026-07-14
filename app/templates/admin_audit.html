@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}감사 기록{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <p class="eyebrow">운영 · 읽기 전용</p>
+    <h1>감사 기록</h1>
+    <p>승인, 모의 전송, 계정 변경과 삭제 이력을 안전한 필드만 표시합니다. 원문과 검토 의견은 이 화면에 노출하지 않습니다.</p>
+  </div>
+  <div class="page-actions"><a class="button secondary" href="/admin/operations">운영 현황</a><a class="button secondary" href="/admin">사용자 관리</a></div>
+</div>
+
+{% if page.rows %}
+<div class="table-wrap panel" role="region" tabindex="0" aria-label="최근 감사 기록">
+  <table>
+    <caption class="sr-only">최신 순서의 감사 기록</caption>
+    <thead><tr><th scope="col">시각</th><th scope="col">동작</th><th scope="col">수행자</th><th scope="col">대상</th><th scope="col">상태 변화</th><th scope="col">버전 근거</th><th scope="col">안전 메타데이터</th></tr></thead>
+    <tbody>
+    {% for row in page.rows %}
+      <tr>
+        <td>{{ row.created_at|local_datetime }} KST</td>
+        <td><code>{{ row.action }}</code></td>
+        <td>{{ row.actor_label }}</td>
+        <td>{{ row.subject_type }} #{{ row.subject_id }}</td>
+        <td>{{ row.before_state or '—' }} → {{ row.after_state or '—' }}</td>
+        <td>{% if row.revision_hash_prefix %}<code>{{ row.revision_hash_prefix }}…</code>{% else %}—{% endif %}</td>
+        <td>
+          {% if row.metadata %}
+            <ul class="compact-list">{% for key, value in row.metadata.items() %}<li><code>{{ key }}</code>: {{ value }}</li>{% endfor %}</ul>
+          {% else %}—{% endif %}
+          {% if row.metadata_discarded %}<span class="status-badge pending">손상되었거나 지원하지 않는 값 숨김</span>{% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<section class="panel empty"><div class="empty-icon" aria-hidden="true">✓</div><h2>표시할 감사 기록이 없습니다</h2><p>상태를 변경하는 운영 작업이 수행되면 안전한 감사 항목이 여기에 쌓입니다.</p></section>
+{% endif %}
+
+{% if page.next_cursor %}<p class="pagination"><a class="button secondary" href="/admin/audit?cursor={{ page.next_cursor }}">이전 기록 보기</a></p>{% endif %}
+{% endblock %}

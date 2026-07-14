@@ -35,6 +35,7 @@ from app.db_models import AnalysisJob, ApprovalRequest, User, VoucherRevision
 from app.models import VoucherAnalysisResult
 from app.security import get_csrf_token, require_csrf
 from app.services.excel_exporter import ExcelExporter
+from app.services.audit_service import decode_audit_cursor, list_audit_events
 from app.services.integration import ErpPostingAdapter, get_integration_adapter
 from app.services.job_service import (
     DailyLimitExceeded,
@@ -1001,6 +1002,25 @@ def admin_page(
             rows=rows,
             stale_minutes=settings.processing_stale_minutes,
         ),
+    )
+
+
+@app.get("/admin/audit", response_class=HTMLResponse)
+def admin_audit_page(
+    request: Request,
+    cursor: str | None = None,
+    admin: User = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    try:
+        before_id = decode_audit_cursor(cursor)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="invalid audit cursor")
+    page = list_audit_events(session, before_id=before_id)
+    return templates.TemplateResponse(
+        request=request,
+        name="admin_audit.html",
+        context=_context(request, admin, page=page),
     )
 
 
