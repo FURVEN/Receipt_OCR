@@ -9,6 +9,7 @@
   {% for sample in samples %}<a href="/jobs/new?sample={{ sample.id }}">{{ sample.name }}</a>{% endfor %}
 </section>
 <form method="post" action="/jobs" enctype="multipart/form-data">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <label>OCR 텍스트
     <textarea name="raw_text" rows="14" placeholder="영수증 OCR 텍스트를 붙여 넣으세요">{{ raw_text }}</textarea>
   </label>

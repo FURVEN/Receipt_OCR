@@ -14,7 +14,7 @@
       <a href="/dashboard">Dashboard</a>
       <a href="/jobs/new">새 분석</a>
       {% if current_user.is_admin %}<a href="/admin">관리자</a>{% endif %}
-      <form action="/logout" method="post"><button class="link-button" type="submit">로그아웃</button></form>
+      <form action="/logout" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="link-button" type="submit">로그아웃</button></form>
     </nav>
     {% endif %}
   </header>

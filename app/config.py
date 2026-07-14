@@ -1,33 +1,75 @@
 from functools import lru_cache
+from typing import Literal
 
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    app_env: str = "dev"
+    app_env: Literal["dev", "test", "prod"] = "dev"
     ocr_provider: str = "mock"
     clova_ocr_invoke_url: str | None = None
     clova_ocr_secret: str | None = None
-    ocr_timeout_seconds: float = 45.0
+    ocr_timeout_seconds: float = Field(default=45.0, gt=0, le=120)
     llm_provider: str = "mock"
     llm_model: str = "HCX-DASH-002"
     llm_base_url: str = "https://clovastudio.stream.ntruss.com"
     clova_studio_api_key: str | None = None
-    llm_timeout_seconds: float = 30.0
+    llm_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
     database_url: str = "sqlite:///./app.db"
     secret_key: str = "dev-secret-change-me"
     invite_code: str = "beta-invite"
-    storage_backend: str = "local"
+    session_max_age_seconds: int = Field(default=28_800, ge=300, le=604_800)
+    allowed_hosts: str = "*"
+    storage_backend: Literal["local", "s3"] = "local"
     storage_local_dir: str = "./storage"
     s3_endpoint_url: str | None = None
     s3_bucket: str | None = None
     s3_access_key_id: str | None = None
     s3_secret_access_key: str | None = None
-    job_daily_limit: int = 20
-    max_upload_bytes: int = 1_000_000
-    max_document_bytes: int = 10_000_000
+    job_daily_limit: int = Field(default=20, ge=1, le=1_000)
+    max_upload_bytes: int = Field(default=1_000_000, ge=1_024, le=10_000_000)
+    max_document_bytes: int = Field(default=10_000_000, ge=1_024, le=50_000_000)
+
+    @model_validator(mode="after")
+    def validate_production_settings(self) -> "Settings":
+        if self.app_env != "prod":
+            return self
+
+        errors: list[str] = []
+        if self.secret_key == "dev-secret-change-me" or len(self.secret_key) < 32:
+            errors.append("SECRET_KEY must be a non-default value of at least 32 characters")
+        if self.invite_code == "beta-invite" or len(self.invite_code) < 12:
+            errors.append("INVITE_CODE must be a non-default value of at least 12 characters")
+        if not self.allowed_hosts.strip() or "*" in self.allowed_hosts_list:
+            errors.append("ALLOWED_HOSTS must list explicit production hosts")
+        if self.database_url.startswith("sqlite"):
+            errors.append("DATABASE_URL must use Postgres in production")
+        if self.storage_backend != "s3":
+            errors.append("STORAGE_BACKEND must be s3 in production")
+        if not all((self.s3_bucket, self.s3_access_key_id, self.s3_secret_access_key)):
+            errors.append("S3 bucket and credentials are required in production")
+        if self.s3_endpoint_url and not self.s3_endpoint_url.startswith("https://"):
+            errors.append("S3_ENDPOINT_URL must use HTTPS in production")
+        if self.ocr_provider == "clova":
+            if not self.clova_ocr_invoke_url or not self.clova_ocr_secret:
+                errors.append("CLOVA OCR URL and secret are required when OCR_PROVIDER=clova")
+            elif not self.clova_ocr_invoke_url.startswith("https://"):
+                errors.append("CLOVA_OCR_INVOKE_URL must use HTTPS in production")
+        if self.llm_provider == "hyperclova":
+            if not self.clova_studio_api_key:
+                errors.append("CLOVA Studio API key is required when LLM_PROVIDER=hyperclova")
+            if not self.llm_base_url.startswith("https://"):
+                errors.append("LLM_BASE_URL must use HTTPS in production")
+        if errors:
+            raise ValueError("; ".join(errors))
+        return self
+
+    @property
+    def allowed_hosts_list(self) -> list[str]:
+        return [host.strip() for host in self.allowed_hosts.split(",") if host.strip()]
 
 
 @lru_cache

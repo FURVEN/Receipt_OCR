@@ -16,5 +16,5 @@
 <dl><dt>증빙유형</dt><dd>{{ result.voucher.evidence_type }}</dd><dt>메모</dt><dd>{{ result.voucher.memo or '-' }}</dd></dl>
 <h2>6. Excel 마감 파일</h2><a class="button" href="/jobs/{{ job.id }}/excel">Excel 다운로드</a>
 {% endif %}
-<form class="danger-zone" action="/jobs/{{ job.id }}/delete" method="post"><p>삭제하면 원본 파일과 Excel도 즉시 삭제되며 복구할 수 없습니다.</p><button class="danger" type="submit">이 Job 삭제</button></form>
+<form class="danger-zone" action="/jobs/{{ job.id }}/delete" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><p>삭제하면 원본 파일과 Excel도 즉시 삭제되며 복구할 수 없습니다.</p><button class="danger" type="submit">이 Job 삭제</button></form>
 {% endblock %}

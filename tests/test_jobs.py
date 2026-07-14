@@ -34,7 +34,7 @@ def test_upload_png_creates_completed_job_with_extractor(user_client, test_engin
     class StubExtractor:
         def extract(self, request: ExtractionRequest) -> ExtractedDocument:
             assert request.media_type == "image/png"
-            assert request.file_data == b"image"
+            assert request.file_data == b"\x89PNG\r\n\x1a\nimage"
             return ExtractedDocument(
                 document_type="receipt",
                 transaction_date="2026-07-14",
@@ -50,7 +50,8 @@ def test_upload_png_creates_completed_job_with_extractor(user_client, test_engin
             )
 
     app.dependency_overrides[get_document_extractor_backend] = lambda: StubExtractor()
-    response = user_client.post("/jobs", files={"file": ("receipt.png", b"image", "image/png")})
+    image_bytes = b"\x89PNG\r\n\x1a\nimage"
+    response = user_client.post("/jobs", files={"file": ("receipt.png", image_bytes, "image/png")})
     assert response.status_code == 200
     with Session(test_engine) as session:
         job = session.exec(select(AnalysisJob)).one()
@@ -58,13 +59,21 @@ def test_upload_png_creates_completed_job_with_extractor(user_client, test_engin
         assert job.source_type == "image"
         assert job.source_object_key == f"users/1/jobs/{job.id}/source.png"
         assert job.raw_text.startswith("이미지 상점")
-        assert app.state.storage.load(job.source_object_key) == b"image"
+        assert app.state.storage.load(job.source_object_key) == image_bytes
 
 
 def test_upload_unsupported_extension_rejected(user_client):
     response = user_client.post("/jobs", files={"file": ("receipt.exe", b"data", "application/octet-stream")})
     assert response.status_code == 400
     assert "PDF 파일만" in response.text
+
+
+def test_upload_rejects_mismatched_file_signature(user_client, test_engine):
+    response = user_client.post("/jobs", files={"file": ("receipt.png", b"not-a-png", "image/png")})
+    assert response.status_code == 400
+    assert "확장자와 일치하지 않습니다" in response.text
+    with Session(test_engine) as session:
+        assert session.exec(select(AnalysisJob)).first() is None
 
 
 def test_upload_pdf_creates_failed_job_in_default_mock_mode(user_client, test_engine):
