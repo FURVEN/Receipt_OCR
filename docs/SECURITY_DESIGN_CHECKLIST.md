@@ -52,3 +52,22 @@
 - [x] SQLite 전체 회귀·compileall·diff check 및 CI Postgres/컨테이너 gate 구성
 - [x] 실제 브라우저 360/1440 회귀: 가입→분석→승인 요청→권한 부여→승인→dry-run 완주, 본문 overflow·표 내부 스크롤·44px 확인 라벨·콘솔 오류 0건 확인
 - [ ] 로컬 Docker 스모크 — Docker Desktop daemon 미실행으로 미확인, GitHub Actions container build gate로 대체
+
+## 2026-07-15 Phase 5 변경 기록
+
+- [x] 삭제 불변 사용량 원장, 동일 Job unique, ORM+SQLite/Postgres append-only trigger와 기존 Job backfill
+- [x] 관리자 운영 Snapshot과 감사 조회는 고정 집계·50건 id cursor·허용 메타데이터만 사용하고 GET에서 상태를 변경하지 않음
+- [x] 공개 `/ready`는 내부 Runtime을 숨기고 상세 상태는 관리자 화면과 안전한 preflight code로 분리
+- [x] 보존 정리는 기본 비활성, 관리자+CSRF+정확한 확인 문구, 서버 정책 재조회, Job lock 안 Revision 재검증 적용
+- [x] Storage 부분 실패 tombstone·후속 복구, batch 상한, 승인 Revision 영구 제외, actor/reason 감사 기록 검증
+- [x] DB pool/connect timeout과 S3 작업당 45초 retry 예산, UUID readiness probe와 bucket readiness+Storage R/W/D preflight 적용
+- [x] `/ready` Storage probe 전에 DB connection 반환, Content-Length 없는 실제 ASGI body도 누적 크기 제한
+- [x] SQLite/Postgres migration drift·deep preflight와 실제 컨테이너 `/health`·`/ready` CI gate 구성
+- [x] 운영과 동일 이미지·DB·Storage Secret을 쓰는 제한시간 5분 Cloud Run preflight Job 절차 문서화
+- [x] 실제 브라우저 360/1440 관리자 운영·감사·보존 화면 회귀: 본문 overflow 없음, 조치 지표 모바일 우선 배치, 위험/경고·잔존 메타데이터 안내 확인
+- [x] CP949 `.txt`도 저장 원본 bytes digest로 다운로드·승인 무결성을 검증하고 승인함 50건 렌더를 고정 수 DB 조회로 제한
+- [x] preflight에서 Job 대비 UsageEvent 누락과 origin/always 이외 Postgres trigger를 fail 처리해 구버전 롤백·trigger 오설정을 차단
+- [x] 런타임 이미지는 app/alembic/scripts/samples allowlist만 복사하고 비루트 `/app/data` 쓰기와 개발 대화·지침 파일 미포함을 CI에서 검증
+- [x] GitHub Actions, Python base image, Postgres CI image를 검증한 commit/digest로 고정
+- [x] 실제 Provider와 동일한 preflight 설정·숫자 Secret 버전, 전용 서비스 계정, 동일 image digest, no-traffic candidate 확인 후 traffic 전환 절차 문서화
+- [ ] 로컬 Docker runtime smoke — Docker daemon 가용 여부 확인 후 실행, 불가하면 GitHub Actions runtime gate 결과로 대체

@@ -40,7 +40,7 @@
 
 ## P5-T4 Deep preflight·timeout budget
 
-- `scripts/preflight.py`는 DB 연결, Alembic head, SQLite/Postgres immutable trigger, Storage readiness, integration 안전 모드, 분리된 active admin/approver, stale 상태를 code+pass/warn/fail로만 출력한다.
+- `scripts/preflight.py`는 DB 연결, Alembic head, SQLite/Postgres immutable trigger, Job 대비 UsageEvent 완전성, Storage readiness, integration 안전 모드, 분리된 active admin/approver, stale 상태를 code+pass/warn/fail로만 출력한다.
 - 치명적인 DB/schema/trigger/Storage 실패는 non-zero로 종료하고 사용자 레코드·예외 원문·설정 값을 출력하지 않는다.
 - 실제 OCR/LLM/ERP 호출이나 사용자 문서를 사용하지 않는다.
 - Postgres pool size/overflow/timeout/recycle과 S3 connect/read/retry 예산을 bounded 설정으로 둔다.
@@ -52,6 +52,7 @@
 - 컨테이너 job은 공유 임시 볼륨에 migration을 적용하고 실제 image를 실행해 `/health`와 `/ready`를 확인한다.
 - non-admin 403, GET read-only, purge CSRF/확인 실패 무변경, preview→승인 경합 보존, Storage 실패 tombstone, partial retry, audit actor, pagination/limit, raw/secret 미노출을 검증한다.
 - 데이터 안내와 배포 문서는 앱 purge가 DB+Storage만 다루며 백업과 외부 OCR/LLM Provider 보존은 별도 정책임을 명시한다.
+- 운영 preflight는 후보 서비스와 같은 image digest·Provider 설정·숫자 Secret 버전을 쓰고, no-traffic candidate의 `/health`·`/ready` 성공 후에만 트래픽을 전환한다.
 
 ## 완료 경계
 
