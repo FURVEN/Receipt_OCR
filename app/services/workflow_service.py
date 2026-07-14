@@ -15,21 +15,13 @@ from app.db_models import (
     VoucherRevision,
 )
 from app.models import ApprovalSnapshot, VoucherAnalysisResult
+from app.services.audit_policy import SAFE_AUDIT_METADATA_KEYS
 from app.services.integration import ErpPostingAdapter, PostingEnvelope
 from app.storage import StorageBackend
 
 
 logger = logging.getLogger(__name__)
 Decision = Literal["approved", "rejected"]
-SAFE_AUDIT_METADATA_KEYS = {
-    "fallback_used",
-    "provider",
-    "reason_code",
-    "result_code",
-    "validation_status",
-}
-
-
 class WorkflowError(RuntimeError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
