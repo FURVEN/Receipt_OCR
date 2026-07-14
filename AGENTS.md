@@ -17,20 +17,22 @@ Codex 작업 지침 파일. 이 저장소에서 작업하는 에이전트는 코
 | **Phase 2** AI/OCR | 진행 중 (`docs/IMPLEMENTATION_TICKETS_PHASE2.md`) | 교체형 OCR/LLM Provider, CLOVA OCR, HyperCLOVA X, Mock fallback |
 | **Phase 3** Approval Control | 기반 구현 (`docs/IMPLEMENTATION_TICKETS_PHASE3_4.md`) | 불변 전표 Revision, 승인/반려, 승인자 분리, 감사 이벤트 |
 | **Phase 4** Controlled Delivery | dry-run 구현 (`docs/IMPLEMENTATION_TICKETS_PHASE3_4.md`) | 교체형 ERP/RPA 어댑터, 멱등 전송, 결과 기록·reconciliation 경계 |
+| **Phase 5** Pre-Beta Operations | 티켓 확정 (`docs/IMPLEMENTATION_TICKETS_PHASE5.md`) | 관리자 운영 현황, safe audit viewer, 미승인 데이터 보존 정리, preflight·runtime smoke |
 
 ## Document Precedence
 
 1. `AGENTS.md` (본 파일)
 2. **`docs/FINAL_HANDOVER.md` — 최종 인계 문서. 티켓 순서(T0~T9 → B1~B12)와 충돌 해소의 최종 기준. 다른 문서와 충돌 시 이 문서가 이긴다**
 3. `docs/ROADMAP.md` — 전환 설계, 기술 결정, Phase 정의
-4. `docs/IMPLEMENTATION_TICKETS_PHASE3_4.md` — Phase 3~4 승인·전송 통제 티켓
-5. `docs/IMPLEMENTATION_TICKETS_PHASE2.md` — Phase 2 티켓 상세
-6. `docs/PROVIDER_GUIDE.md` — OCR/LLM Provider 확장 계약
-7. `docs/IMPLEMENTATION_TICKETS_PHASE1.md` — Phase 1 티켓 상세 (B1~B12 = P1-T2~P1-T13. P1-T1은 FINAL_HANDOVER의 Phase 0 절로 대체됨)
-8. `docs/IMPLEMENTATION_TICKETS.md` — Phase 0 티켓 상세 (FINAL_HANDOVER §5의 수정 사항이 우선)
-9. `docs/SAMPLE_DATA_SPEC.md` — 샘플 데이터·기대값의 단일 출처
-10. `docs/TEST_CASES.md` — Phase 0 로직 테스트 정의
-11. `docs/SECURITY_DESIGN_CHECKLIST.md` — 큰 변경의 보안·디자인 검토 게이트
+4. `docs/IMPLEMENTATION_TICKETS_PHASE5.md` — Phase 5 Pre-Beta 운영 티켓
+5. `docs/IMPLEMENTATION_TICKETS_PHASE3_4.md` — Phase 3~4 승인·전송 통제 티켓
+6. `docs/IMPLEMENTATION_TICKETS_PHASE2.md` — Phase 2 티켓 상세
+7. `docs/PROVIDER_GUIDE.md` — OCR/LLM Provider 확장 계약
+8. `docs/IMPLEMENTATION_TICKETS_PHASE1.md` — Phase 1 티켓 상세 (B1~B12 = P1-T2~P1-T13. P1-T1은 FINAL_HANDOVER의 Phase 0 절로 대체됨)
+9. `docs/IMPLEMENTATION_TICKETS.md` — Phase 0 티켓 상세 (FINAL_HANDOVER §5의 수정 사항이 우선)
+10. `docs/SAMPLE_DATA_SPEC.md` — 샘플 데이터·기대값의 단일 출처
+11. `docs/TEST_CASES.md` — Phase 0 로직 테스트 정의
+12. `docs/SECURITY_DESIGN_CHECKLIST.md` — 큰 변경의 보안·디자인 검토 게이트
 
 `docs/`의 1차 설계 문서(PROJECT_BRIEF, REQUIREMENTS, ARCHITECTURE, DATA_MODEL, API_SPEC, FOLDER_STRUCTURE, TEST_PLAN)는 배경 참고용이다. 특히 그 문서들의 "DB 없음·무저장·로그인 없음" 원칙은 **Phase 0에만 유효**하며 Phase 1 작업에서는 적용하지 않는다.
 
@@ -68,6 +70,7 @@ app/
     voucher_generator.py / excel_exporter.py / analyzer.py
     job_service.py   # Job 생성·조회·삭제·집계                (Phase 1)
     workflow_service.py / integration.py             (Phase 3~4)
+    operations_service.py / retention_service.py      (Phase 5)
   templates/         # base, login, signup, dashboard, job_new, job_detail, admin, approvals
   static/
 samples/             # sample_ocr_texts.json (5종 — SAMPLE_DATA_SPEC과 일치)
@@ -99,6 +102,9 @@ Dockerfile, run.py, requirements.txt, .env.example
 - 승인 대상은 전표·검증·누락·fallback·Provider·원본 digest·목적지를 포함한 `VoucherRevision` 불변 JSON과 SHA-256에 결합한다. 요청자 본인 승인과 승인 후 payload 변경을 금지한다.
 - 실제 전송은 승인된 Revision만 가능하며 멱등키를 저장한다. timeout/결과 불명은 재시도하지 않고 `reconciliation_required`로 남긴다.
 - ERP/RPA 어댑터에는 OCR 원문·이미지·세션·API 키를 전달하지 않고 승인된 최소 전표 필드만 전달한다.
+- 운영 집계·감사 화면·preflight에는 원문, 결과 JSON, Revision payload, 파일 key, 검토 의견, DSN·시크릿을 노출하지 않는다.
+- 일일 한도와 누적 사용량은 삭제 가능한 Job 행이 아니라 append-only `UsageEvent`를 기준으로 계산한다.
+- 보존기간 정리는 `completed`/`failed`이면서 Revision이 없는 Job만 서버 정책으로 재조회해 건별 잠금 후 기존 durable 삭제 경로를 재사용한다.
 
 ## Do Not Do
 
@@ -108,7 +114,8 @@ Dockerfile, run.py, requirements.txt, .env.example
 - Kubernetes, 마이크로서비스 분리, 멀티테넌시(조직/팀 계층), 비동기 큐/워커, 결제 기능 금지.
 - 이메일 인증·비밀번호 재설정·소셜 로그인(OAuth)·JWT 금지 — 초대코드 + 세션 쿠키만.
 - 실제 회계/세무 검증 시스템처럼 과장 금지 — "AI 보조 Private Beta"이며 사람의 검토가 필요하다고 명시한다.
-- 확정 티켓(Phase 0~4) 범위 밖 기능 추가 금지.
+- 확정 티켓(Phase 0~5) 범위 밖 기능 추가 금지.
+- 승인 Revision이 있는 Job의 자동 삭제·redaction, audit export/free-text 검색, GET/startup에서 상태 변경·retention 실행 금지.
 
 ## Definition of Done (Phase 1)
 
@@ -142,3 +149,13 @@ Dockerfile, run.py, requirements.txt, .env.example
 - [ ] 승인된 정확한 Revision만 PostingEnvelope로 변환되고 원문·이미지는 어댑터에 전달되지 않음
 - [ ] destination+revision+hash 기반 멱등키로 중복 전송이 1건으로 수렴함
 - [ ] 전송 성공/실패/결과 불명 상태와 감사 이벤트가 기록되고 실제 ERP 연동은 별도 승인 전 비활성임
+
+## Definition of Done (Phase 5)
+
+- [ ] 관리자 전용 운영 화면이 고정 기간·고정 차원의 DB 집계와 safe audit cursor를 원문 없이 표시
+- [ ] Job 예약과 같은 transaction에 append-only UsageEvent가 기록되어 삭제 후에도 일일 한도·사용량이 감소하지 않음
+- [ ] 개발용 SQLite/LocalStorage·Mock/disabled 상태를 운영 화면에서 명확히 경고하고 schema/provider/storage 유형을 비밀 없이 확인 가능
+- [ ] 보존기간 preview는 읽기 전용이며 purge는 POST+CSRF+명시 확인+배치 상한을 통과
+- [ ] purge는 오래된 미승인 `completed`/`failed` Job만 기존 tombstone 삭제로 정리하고 Revision Job은 경합 상황에서도 보존
+- [ ] preflight CLI가 migration head, immutable trigger, storage, 안전한 integration 설정과 stale 상태를 확인하고 치명 실패 시 non-zero
+- [ ] CI가 SQLite/Postgres 테스트뿐 아니라 migration→preflight→컨테이너 runtime `/health`·`/ready` smoke를 통과
