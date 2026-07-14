@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}관리자{% endblock %}
+{% block content %}
+<h1>사용자 관리</h1>
+<table><thead><tr><th>이메일</th><th>가입일</th><th>활성</th><th>관리자</th><th>Job 수</th><th>관리</th></tr></thead><tbody>
+{% for row in rows %}<tr><td>{{ row.user.email }}</td><td>{{ row.user.created_at.strftime('%Y-%m-%d') }}</td><td>{{ row.user.is_active }}</td><td>{{ row.user.is_admin }}</td><td>{{ row.job_count }}</td><td>{% if row.user.id != current_user.id %}<form action="/admin/users/{{ row.user.id }}/toggle-active" method="post"><button type="submit">{{ '비활성화' if row.user.is_active else '활성화' }}</button></form>{% else %}-{% endif %}</td></tr>{% endfor %}
+</tbody></table>
+{% endblock %}
