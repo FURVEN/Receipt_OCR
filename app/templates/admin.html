@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block title %}관리자{% endblock %}
 {% block content %}
-<h1>사용자 관리</h1>
-<table><thead><tr><th>이메일</th><th>가입일</th><th>활성</th><th>관리자</th><th>Job 수</th><th>관리</th></tr></thead><tbody>
-{% for row in rows %}<tr><td>{{ row.user.email }}</td><td>{{ row.user.created_at.strftime('%Y-%m-%d') }}</td><td>{{ row.user.is_active }}</td><td>{{ row.user.is_admin }}</td><td>{{ row.job_count }}</td><td>{% if row.user.id != current_user.id %}<form action="/admin/users/{{ row.user.id }}/toggle-active" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">{{ '비활성화' if row.user.is_active else '활성화' }}</button></form>{% else %}-{% endif %}</td></tr>{% endfor %}
-</tbody></table>
+<div class="page-header"><div><p class="eyebrow">운영</p><h1>사용자 관리</h1><p>초대 사용자 상태와 분석 사용량을 확인합니다.</p></div></div>
+<div class="table-wrap panel" role="region" tabindex="0" aria-label="사용자 관리 표"><table><caption class="sr-only">Private Beta 사용자 목록</caption><thead><tr><th scope="col">이메일</th><th scope="col">가입일</th><th scope="col">상태</th><th scope="col">권한</th><th scope="col">분석 수</th><th scope="col">관리</th></tr></thead><tbody>
+{% for row in rows %}<tr><td>{{ row.user.email }}</td><td>{{ row.user.created_at.strftime('%Y-%m-%d') }}</td><td><span class="status-badge {{ 'completed' if row.user.is_active else 'failed' }}">{{ '활성' if row.user.is_active else '비활성' }}</span></td><td>{{ '관리자' if row.user.is_admin else '사용자' }}</td><td>{{ row.job_count }}건</td><td>{% if row.user.id != current_user.id %}<form action="/admin/users/{{ row.user.id }}/toggle-active" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="small {{ 'danger' if row.user.is_active else 'secondary' }}" type="submit">{{ '비활성화' if row.user.is_active else '활성화' }}</button></form>{% else %}<span class="muted">현재 계정</span>{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
 {% endblock %}

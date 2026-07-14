@@ -31,6 +31,8 @@ class CsrfTestClient(TestClient):
         if auto_csrf:
             form_data = dict(data or {})
             form_data.setdefault("csrf_token", self.csrf_token())
+            if url.endswith("/delete"):
+                form_data.setdefault("confirm_delete", "yes")
             data = form_data
         return super().post(url, data=data, **kwargs)
 

@@ -72,6 +72,8 @@ gcloud run deploy receipt-beta \
   --allow-unauthenticated \
   --min-instances 0 \
   --max-instances 3 \
+  --concurrency 4 \
+  --timeout 120s \
   --set-env-vars APP_ENV=prod,STORAGE_BACKEND=s3,JOB_DAILY_LIMIT=20,MAX_UPLOAD_BYTES=1000000,MAX_DOCUMENT_BYTES=10000000,OCR_PROVIDER=mock,LLM_PROVIDER=mock \
   --set-secrets DATABASE_URL=receipt-database-url:latest,SECRET_KEY=receipt-secret-key:latest,INVITE_CODE=receipt-invite-code:latest,S3_ENDPOINT_URL=receipt-s3-endpoint:latest,S3_BUCKET=receipt-s3-bucket:latest,S3_ACCESS_KEY_ID=receipt-s3-access-key:latest,S3_SECRET_ACCESS_KEY=receipt-s3-secret-key:latest
 ```
@@ -84,6 +86,7 @@ Cloud Run 인증을 공개로 두는 이유는 애플리케이션의 초대코�
 
 ```bash
 curl -f https://SERVICE_URL/health
+curl -f https://SERVICE_URL/ready
 ```
 
 가입 → 로그인 → 텍스트/.txt Job → Dashboard → 상세 → Excel → 삭제까지 별도의 베타 계정으로 스모크 테스트한다. 외부 Provider 모드에서는 개인정보가 제거된 승인 샘플 이미지와 PDF를 각각 1건만 추가 확인한다. 다른 계정에서 해당 Job URL이 404인지도 확인한다.

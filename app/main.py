@@ -7,6 +7,7 @@ from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from sqlalchemy import text as sql_text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, func, select
 from starlette.middleware.sessions import SessionMiddleware
@@ -39,6 +40,18 @@ DOCUMENT_MEDIA_TYPES = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".pdf": "application/pdf",
+}
+JOB_STATUS_LABELS = {
+    "pending": "대기",
+    "processing": "처리 중",
+    "completed": "완료",
+    "failed": "처리 실패",
+}
+VALIDATION_LABELS = {
+    "valid": "금액 일치",
+    "mismatch": "금액 불일치",
+    "unverifiable": "확인 필요",
+    "-": "미확인",
 }
 
 settings = get_settings()
@@ -125,6 +138,9 @@ def _render_job_form(
             error=error,
             usage=used,
             limit=settings.job_daily_limit,
+            remaining=max(settings.job_daily_limit - used, 0),
+            max_text_mb=settings.max_upload_bytes / 1_000_000,
+            max_document_mb=settings.max_document_bytes / 1_000_000,
         ),
         status_code=status_code,
     )
@@ -140,6 +156,23 @@ async def handle_http_exception(request: Request, exc: HTTPException):
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/ready")
+def ready(session: Session = Depends(get_session)):
+    try:
+        session.exec(sql_text("SELECT 1")).one()
+    except Exception:
+        return JSONResponse(
+            {"status": "not_ready", "database": "unavailable"},
+            status_code=503,
+        )
+    return {
+        "status": "ready",
+        "database": "ok",
+        "ocr_provider": settings.ocr_provider,
+        "llm_provider": settings.llm_provider,
+    }
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -251,7 +284,14 @@ def dashboard(
 ):
     rows = []
     for job in list_jobs(session, int(user.id)):
-        row = {"job": job, "vendor": "-", "total": "-", "validation": "-"}
+        row = {
+            "job": job,
+            "vendor": "-",
+            "total": "-",
+            "validation": "-",
+            "validation_label": VALIDATION_LABELS["-"],
+            "status_label": JOB_STATUS_LABELS.get(job.status, job.status),
+        }
         if job.status == "completed" and job.result_json:
             try:
                 result = json.loads(job.result_json)
@@ -259,6 +299,9 @@ def dashboard(
                     vendor=result["extracted"].get("vendor_name") or "-",
                     total=result["extracted"].get("total_amount"),
                     validation=result["validation"].get("status", "-"),
+                    validation_label=VALIDATION_LABELS.get(
+                        result["validation"].get("status", "-"), "미확인"
+                    ),
                 )
             except (json.JSONDecodeError, KeyError, TypeError):
                 pass
@@ -281,7 +324,7 @@ def new_job(
 
 
 @app.post("/jobs", response_class=HTMLResponse)
-async def create_job_route(
+def create_job_route(
     request: Request,
     raw_text: str = Form(""),
     file: UploadFile | None = File(None),
@@ -301,6 +344,15 @@ async def create_job_route(
     extraction_request = ExtractionRequest(raw_text=raw_text)
     source_extension = ""
     if file is not None and file.filename:
+        if raw_text.strip():
+            return _render_job_form(
+                request,
+                user,
+                session,
+                raw_text=raw_text,
+                error="OCR 텍스트와 문서 파일 중 하나만 선택해 주세요",
+                status_code=400,
+            )
         original_filename = file.filename
         source_extension = Path(file.filename).suffix.lower()
         media_type = DOCUMENT_MEDIA_TYPES.get(source_extension)
@@ -314,7 +366,7 @@ async def create_job_route(
                 status_code=400,
             )
         size_limit = settings.max_upload_bytes if source_extension == ".txt" else settings.max_document_bytes
-        source_bytes = await file.read(size_limit + 1)
+        source_bytes = file.file.read(size_limit + 1)
         if len(source_bytes) > size_limit:
             return _render_job_form(request, user, session, raw_text=raw_text, error="업로드 파일 크기 제한을 초과했습니다", status_code=400)
         if not has_valid_document_signature(source_extension, source_bytes):
@@ -434,11 +486,14 @@ def download_excel(
 @app.post("/jobs/{job_id}/delete")
 def delete_job_route(
     job_id: int,
+    confirm_delete: str = Form(""),
     user: User = Depends(require_user),
     session: Session = Depends(get_session),
     storage: StorageBackend = Depends(get_storage_backend),
     _csrf: None = Depends(require_csrf),
 ):
+    if confirm_delete != "yes":
+        raise HTTPException(status_code=400, detail="delete confirmation required")
     job = get_job_for_user(session, job_id, user)
     if job is None:
         raise HTTPException(status_code=404, detail="job not found")
