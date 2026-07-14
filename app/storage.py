@@ -1,5 +1,7 @@
+import os
 from abc import ABC, abstractmethod
 from pathlib import Path
+from uuid import uuid4
 
 from app.config import Settings
 
@@ -17,7 +19,9 @@ class StorageBackend(ABC):
     def load(self, key: str) -> bytes: ...
 
     @abstractmethod
-    def delete(self, key: str) -> None: ...
+    def delete(self, key: str) -> None:
+        """Delete idempotently; a missing object must be treated as success."""
+        ...
 
     def check_ready(self) -> None:
         """Verify the configured private storage can be reached without user data."""
@@ -35,7 +39,16 @@ class LocalStorage(StorageBackend):
     def save(self, key: str, data: bytes) -> None:
         path = self._path(key)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+        try:
+            with temporary.open("wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, path)
+        finally:
+            if temporary.exists():
+                temporary.unlink()
 
     def load(self, key: str) -> bytes:
         return self._path(key).read_bytes()

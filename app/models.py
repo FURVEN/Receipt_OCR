@@ -69,3 +69,18 @@ class VoucherAnalysisResult(BaseModel):
     recommendation: AccountRecommendation
     validation: AmountValidationResult
     voucher: VoucherDraft
+
+
+class ApprovalSnapshot(BaseModel):
+    """Immutable, reviewable evidence bundle bound to an approval decision."""
+
+    schema_version: Literal["1"] = "1"
+    voucher: VoucherDraft
+    validation: AmountValidationResult
+    missing_fields: list[str]
+    fallback_used: bool
+    ocr_provider: str = Field(min_length=1, max_length=64)
+    llm_provider: str = Field(min_length=1, max_length=64)
+    source_digest: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+    source_digest_kind: Literal["original_binary", "submitted_text", "processed_text"]
+    destination_provider: str = Field(min_length=1, max_length=64)

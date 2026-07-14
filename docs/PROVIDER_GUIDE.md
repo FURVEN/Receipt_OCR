@@ -23,6 +23,8 @@ Phase 2 문서 처리 파이프라인은 OCR과 LLM을 독립적으로 선택한
 
 `OCR_PROVIDER`와 `LLM_PROVIDER`는 서로 독립적이다. 예를 들어 `OCR_PROVIDER=clova`, `LLM_PROVIDER=mock`으로 OCR 품질만 먼저 평가할 수 있다.
 
+운영에서는 HTTPS만으로 충분하지 않다. `CLOVA_OCR_ALLOWED_HOSTS`와 `LLM_ALLOWED_HOSTS`에 실제 hostname을 명시하며 URL credentials, localhost, 사설·예약 IP는 시작 시 거부한다. redirect를 따르는 custom client를 기본으로 사용하지 않는다.
+
 ## 새 Provider 추가
 
 Provider 구현은 `fastapi`나 `starlette`를 import하지 않는다. OCR은 텍스트만 반환하고, LLM은 기존 `ExtractedDocument`를 반환한다.
@@ -56,5 +58,7 @@ LLM도 같은 방식으로 `register_llm_provider("my_llm", factory)`를 호출�
 - 실제 네트워크 없이 fake client 또는 로컬 stub으로 요청 payload와 응답 변환을 검증한다.
 - 원문, base64, API 키를 로그에 남기지 않는다.
 - 예외 메시지는 Job에 그대로 저장하지 않고 안전한 공통 메시지로 변환한다.
+- fallback은 `ExtractionUnavailableError`처럼 허용한 Provider 오류에만 적용한다. 일반 `RuntimeError` 등 구현 버그를 정상 Mock 결과로 숨기지 않는다.
+- `ExtractionOutcome`의 실제 OCR/LLM Provider, fallback 여부와 처리 시간을 Job에 저장하고 상세 화면에 표시한다.
 - OCR과 LLM을 각각 stub으로 교체한 파이프라인 테스트를 둔다.
 - 금액은 `int | None`, confidence 비교는 `pytest.approx`를 사용한다.

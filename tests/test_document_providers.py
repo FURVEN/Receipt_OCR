@@ -169,6 +169,16 @@ def test_document_pipeline_keeps_ocr_and_llm_independent():
     assert result.raw_text == "OCR 결과"
 
 
+def test_document_pipeline_limits_ocr_text_length():
+    class LongOcr:
+        def extract_text(self, request: ExtractionRequest) -> str:
+            return "가" * 11
+
+    pipeline = ProviderDocumentExtractor(LongOcr(), MockLlmProvider(), max_text_chars=10)
+    with pytest.raises(ExtractionUnavailableError, match="길이 제한"):
+        pipeline.extract(ExtractionRequest(file_data=b"image", media_type="image/png"))
+
+
 def test_provider_registry_accepts_additional_llm():
     class CustomLlm(MockLlmProvider):
         pass

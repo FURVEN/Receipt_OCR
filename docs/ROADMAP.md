@@ -72,11 +72,20 @@
 - **포함**: Claude/OpenAI Vision API 연동(추출기 인터페이스 뒤로), 실제 OCR API, 이미지/PDF 업로드, 세금계산서 PDF 파싱, 문서 유형별 프롬프트 분리, 추출 정확도 평가 하네스(샘플 데이터 확장), 계정과목 추천 고도화(사용자 수정 이력 반영), LLM 비용 계측·상한. 처리 시간 증가 시 비동기 Job(워커) 도입.
 - **완료 기준(개요)**: 실제 영수증 이미지 업로드 → 구조화 성공률 목표치 달성, LLM 호출 실패 시 Mock 폴백, 사용자별 API 비용 상한 동작.
 
-### Phase 3: RPA/ERP Integration — 장기
+### Phase 3: Approval Control — 기반 구현
 
-- **목표**: "AI가 판단하고 RPA가 실행한다"의 완성 — 전표를 실제 시스템에 넣는다.
-- **포함**: 승인 워크플로우(검토→승인→전송), ERP/SAP 전표 입력 API 또는 RPA Bot 연동, 조직/팀 단위 권한, 운영 모니터링(에러 추적, 감사 로그).
-- **완료 기준(개요)**: 승인된 전표가 대상 시스템에 자동 기표되고 결과가 Job에 기록된다.
+- **목표**: AI 결과와 외부 실행 사이에 사람이 검토하는 통제면을 둔다.
+- **포함**: 불변 VoucherRevision, 요청자와 분리된 승인자, 승인/반려 상태 머신, append-only 감사 이벤트, 원본 대조 UX.
+- **완료 기준**: 승인 결정이 정확한 Revision hash에 결합되고 요청·결정 이력이 원문 없이 감사 이벤트로 기록된다.
+- **상세 티켓**: `docs/IMPLEMENTATION_TICKETS_PHASE3_4.md` P3-T1~T4.
+
+### Phase 4: Controlled ERP/RPA Delivery — dry-run 기반 구현
+
+- **목표**: 승인된 최소 전표만 교체형 어댑터로 안전하게 전달하고 결과를 추적한다.
+- **포함**: 기본 disabled, 네트워크 없는 dry-run, PostingEnvelope, 정적 adapter registry, 멱등 DispatchAttempt, reconciliation 상태 경계.
+- **현재 제외**: 실제 ERP/SAP/RPA endpoint와 credentials, 조직 계층, Bot command mailbox, reversal 자동화.
+- **완료 기준**: 승인된 정확한 Revision만 앱 내부 dry-run 검증되고 중복 요청이 1건으로 수렴하며 모든 상태가 감사 이벤트에 기록된다. 외부 시스템에는 전송하지 않는다.
+- **상세 티켓**: `docs/IMPLEMENTATION_TICKETS_PHASE3_4.md` P4-T1~T4, 확장 계약은 `docs/INTEGRATION_GUIDE.md`.
 
 ---
 

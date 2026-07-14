@@ -1,9 +1,9 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlmodel import Session, select
 
-from app.db_models import AnalysisJob
+from app.db_models import AnalysisJob, AuditEvent
 from app.main import app, get_document_extractor_backend, settings
 from app.models import ExtractedDocument
 from app.services.document_extractor import ExtractionRequest
@@ -109,14 +109,123 @@ def test_storage_delete_failure_preserves_database_record(
         follow_redirects=False,
     )
     job_id = int(created.headers["location"].rsplit("/", 1)[-1])
+    original_storage = app.state.storage
+    with Session(test_engine) as session:
+        source_key = session.get(AnalysisJob, job_id).source_object_key
+    source_path = original_storage.root / source_key
+    assert source_path.exists()
 
     class FailingDeleteStorage(LocalStorage):
         def delete(self, key: str) -> None:
             raise OSError("delete unavailable")
 
-    app.state.storage = FailingDeleteStorage(tmp_path / "storage")
+    app.state.storage = FailingDeleteStorage(original_storage.root)
     response = user_client.post(f"/jobs/{job_id}/delete")
     assert response.status_code == 503
     assert "분석 기록을 보존했습니다" in response.text
     with Session(test_engine) as session:
-        assert session.get(AnalysisJob, job_id) is not None
+        job = session.get(AnalysisJob, job_id)
+        assert job.status == "deleting"
+        assert job.deletion_started_at is not None
+        assert session.exec(
+            select(AuditEvent).where(
+                AuditEvent.action == "job.deletion_started",
+                AuditEvent.subject_id == job_id,
+            )
+        ).one()
+
+    detail = user_client.get(f"/jobs/{job_id}")
+    assert detail.status_code == 200
+    assert "삭제 마무리 필요" in detail.text
+    app.state.storage = original_storage
+    retried = user_client.post(f"/jobs/{job_id}/delete", follow_redirects=False)
+    assert retried.status_code == 303
+    assert not source_path.exists()
+    with Session(test_engine) as session:
+        assert session.get(AnalysisJob, job_id) is None
+        assert session.exec(
+            select(AuditEvent).where(
+                AuditEvent.action == "job.deleted",
+                AuditEvent.subject_id == job_id,
+            )
+        ).one()
+
+
+def test_dashboard_get_does_not_mutate_stale_processing_jobs(user_client, test_engine):
+    with Session(test_engine) as session:
+        user_id = session.exec(select(AnalysisJob.user_id)).first()
+        if user_id is None:
+            from app.db_models import User
+
+            user_id = session.exec(select(User.id).where(User.email == "user@example.com")).one()
+        old = AnalysisJob(
+            user_id=int(user_id),
+            status="processing",
+            raw_text="old",
+            processing_started_at=datetime.now(timezone.utc) - timedelta(minutes=30),
+        )
+        recent = AnalysisJob(
+            user_id=int(user_id),
+            status="processing",
+            raw_text="recent",
+            processing_started_at=datetime.now(timezone.utc) - timedelta(minutes=1),
+        )
+        session.add(old)
+        session.add(recent)
+        session.commit()
+        old_id, recent_id = int(old.id), int(recent.id)
+
+    response = user_client.get("/dashboard")
+    assert response.status_code == 200
+    with Session(test_engine) as session:
+        old = session.get(AnalysisJob, old_id)
+        recent = session.get(AnalysisJob, recent_id)
+        assert old.status == "processing"
+        assert old.error_code is None
+        assert recent.status == "processing"
+
+
+def test_processing_job_cannot_be_deleted_while_producer_is_active(
+    user_client,
+    test_engine,
+):
+    from app.db_models import User
+
+    with Session(test_engine) as session:
+        user_id = session.exec(select(User.id).where(User.email == "user@example.com")).one()
+        job = AnalysisJob(
+            user_id=int(user_id),
+            status="processing",
+            raw_text="in flight",
+            processing_started_at=datetime.now(timezone.utc),
+        )
+        session.add(job)
+        session.commit()
+        job_id = int(job.id)
+
+    response = user_client.post(f"/jobs/{job_id}/delete", follow_redirects=False)
+    assert response.status_code == 409
+    with Session(test_engine) as session:
+        assert session.get(AnalysisJob, job_id).status == "processing"
+
+
+def test_delete_cleans_deterministic_excel_key_even_if_db_key_was_not_committed(
+    user_client,
+    samples,
+    test_engine,
+):
+    created = user_client.post(
+        "/jobs",
+        data={"raw_text": samples[0]["raw_text"]},
+        follow_redirects=False,
+    )
+    job_id = int(created.headers["location"].rsplit("/", 1)[-1])
+    with Session(test_engine) as session:
+        job = session.get(AnalysisJob, job_id)
+        assert job.excel_object_key is None
+        excel_key = f"users/{job.user_id}/jobs/{job_id}/voucher.xlsx"
+    app.state.storage.save(excel_key, b"orphan candidate")
+
+    response = user_client.post(f"/jobs/{job_id}/delete", follow_redirects=False)
+    assert response.status_code == 303
+    assert not (app.state.storage.root / excel_key).exists()
