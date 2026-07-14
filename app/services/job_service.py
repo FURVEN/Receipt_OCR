@@ -3,7 +3,8 @@ from datetime import datetime, timezone
 from sqlmodel import Session, col, func, select
 
 from app.db_models import AnalysisJob, User
-from app.services.analyzer import analyze
+from app.services.analyzer import analyze_extracted
+from app.services.openai_extractor import DocumentExtractor, ExtractionRequest, MockDocumentExtractor
 from app.storage import StorageBackend
 
 
@@ -14,29 +15,48 @@ def create_job(
     source_type: str = "text",
     original_filename: str | None = None,
 ) -> AnalysisJob:
-    if not raw_text or not raw_text.strip():
+    return create_document_job(
+        session,
+        user_id,
+        ExtractionRequest(raw_text=raw_text),
+        MockDocumentExtractor(),
+        source_type,
+        original_filename,
+    )
+
+
+def create_document_job(
+    session: Session,
+    user_id: int,
+    request: ExtractionRequest,
+    extractor: DocumentExtractor,
+    source_type: str = "text",
+    original_filename: str | None = None,
+) -> AnalysisJob:
+    if request.raw_text is not None and not request.raw_text.strip():
         raise ValueError("raw_text is empty")
+    if request.raw_text is None and not request.file_data:
+        raise ValueError("document input is empty")
     try:
-        result = analyze(raw_text)
+        extracted = extractor.extract(request)
+        result = analyze_extracted(extracted)
         job = AnalysisJob(
             user_id=user_id,
             status="completed",
             source_type=source_type,
             original_filename=original_filename,
-            raw_text=raw_text,
+            raw_text=extracted.raw_text,
             result_json=result.model_dump_json(),
         )
-    except ValueError:
-        raise
-    except Exception as exc:
+    except Exception:
         job = AnalysisJob(
             user_id=user_id,
             status="failed",
             source_type=source_type,
             original_filename=original_filename,
-            raw_text=raw_text,
+            raw_text=request.raw_text or "",
             result_json="",
-            error_message=str(exc),
+            error_message="문서에서 회계 정보를 추출하지 못했습니다",
         )
     session.add(job)
     session.commit()
@@ -75,8 +95,8 @@ def delete_job(session: Session, storage: StorageBackend, job: AnalysisJob) -> N
     keys = []
     if job.excel_object_key:
         keys.append(job.excel_object_key)
-    if job.source_type == "file":
-        keys.append(f"users/{job.user_id}/jobs/{job.id}/source.txt")
+    if job.source_object_key:
+        keys.append(job.source_object_key)
     for key in keys:
         try:
             storage.delete(key)

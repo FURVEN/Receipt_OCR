@@ -9,6 +9,9 @@ class Settings(BaseSettings):
     app_env: str = "dev"
     extractor_mode: str = "mock"
     anthropic_api_key: str | None = None
+    openai_api_key: str | None = None
+    openai_model: str = "gpt-5.6-sol"
+    openai_timeout_seconds: float = 45.0
     database_url: str = "sqlite:///./app.db"
     secret_key: str = "dev-secret-change-me"
     invite_code: str = "beta-invite"
@@ -20,6 +23,7 @@ class Settings(BaseSettings):
     s3_secret_access_key: str | None = None
     job_daily_limit: int = 20
     max_upload_bytes: int = 1_000_000
+    max_document_bytes: int = 10_000_000
 
 
 @lru_cache

@@ -7,7 +7,7 @@
   <thead><tr><th>생성일시</th><th>유형</th><th>거래처</th><th>합계금액</th><th>검증결과</th><th>상태</th><th></th></tr></thead>
   <tbody>{% for row in rows %}<tr>
     <td>{{ row.job.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
-    <td>{{ '파일' if row.job.source_type == 'file' else '텍스트' }}</td>
+    <td>{{ {'file': 'TXT', 'image': '이미지', 'pdf': 'PDF'}.get(row.job.source_type, '텍스트') }}</td>
     <td>{{ row.vendor }}</td><td>{% if row.total is number %}{{ '{:,}'.format(row.total) }}{% else %}-{% endif %}</td>
     <td><span class="badge {{ row.validation }}">{{ row.validation }}</span></td>
     <td>{{ row.job.status }}</td><td><a href="/jobs/{{ row.job.id }}">상세</a></td>
