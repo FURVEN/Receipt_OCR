@@ -1,0 +1,106 @@
+# AGENTS.md
+
+Codex 작업 지침 파일. 이 저장소에서 작업하는 에이전트는 코드를 쓰기 전에 이 파일을 따른다.
+
+## Project Purpose
+
+**AI Receipt-to-Voucher Automation** — 영수증·세금계산서 OCR 텍스트를 ① 필드 구조화 ② 계정과목 추천 ③ 금액 검증 ④ 전표 초안 ⑤ Excel 마감 파일로 변환하는 서비스.
+
+최종 목표는 **소수 사용자 대상 클라우드 Private Beta 서비스**다 (2026-07-06 방향 전환). 로컬 포트폴리오 MVP는 Phase 0으로 재분류되었다. RPA 개발자의 AI Automation / AX 엔지니어 전환 포트폴리오라는 성격은 유지된다.
+
+## Phase 구분 (중요)
+
+| Phase | 상태 | 범위 |
+|-------|------|------|
+| **Phase 0** Local Prototype | 티켓 확정 (`docs/IMPLEMENTATION_TICKETS.md` T0~T9) | 분석 파이프라인 로컬 검증. 이 단계에 한해 DB·인증·Storage 없음 |
+| **Phase 1** Private Beta | 티켓 확정 (`docs/IMPLEMENTATION_TICKETS_PHASE1.md` P1-T1~T13) | 인증, DB(SQLModel+Alembic), Storage, Dashboard, 관리자, 사용량 제한, Cloud Run 배포 |
+| **Phase 2** AI/OCR | 미착수 | 실제 OCR/LLM, 이미지·PDF — **지금 구현 금지** |
+| **Phase 3** RPA/ERP | 미착수 | ERP/SAP·RPA·승인 워크플로우 — **지금 구현 금지** |
+
+## Document Precedence
+
+1. `AGENTS.md` (본 파일)
+2. **`docs/FINAL_HANDOVER.md` — 최종 인계 문서. 티켓 순서(T0~T9 → B1~B12)와 충돌 해소의 최종 기준. 다른 문서와 충돌 시 이 문서가 이긴다**
+3. `docs/ROADMAP.md` — 전환 설계, 기술 결정, Phase 정의
+4. `docs/IMPLEMENTATION_TICKETS_PHASE1.md` — Phase 1 티켓 상세 (B1~B12 = P1-T2~P1-T13. P1-T1은 FINAL_HANDOVER의 Phase 0 절로 대체됨)
+5. `docs/IMPLEMENTATION_TICKETS.md` — Phase 0 티켓 상세 (FINAL_HANDOVER §5의 수정 사항이 우선)
+6. `docs/SAMPLE_DATA_SPEC.md` — 샘플 데이터·기대값의 단일 출처
+7. `docs/TEST_CASES.md` — Phase 0 로직 테스트 정의
+
+`docs/`의 1차 설계 문서(PROJECT_BRIEF, REQUIREMENTS, ARCHITECTURE, DATA_MODEL, API_SPEC, FOLDER_STRUCTURE, TEST_PLAN)는 배경 참고용이다. 특히 그 문서들의 "DB 없음·무저장·로그인 없음" 원칙은 **Phase 0에만 유효**하며 Phase 1 작업에서는 적용하지 않는다.
+
+## Tech Stack
+
+- Python 3.12, FastAPI, Pydantic v2, Jinja2 (서버 렌더링), openpyxl, pytest
+- **Phase 1 추가**: SQLModel + Alembic (로컬 SQLite / 프로덕션 Supabase Postgres), passlib[bcrypt] + SessionMiddleware(itsdangerous) 세션 인증, boto3 (S3 호환 Storage — R2/Supabase), Docker + Cloud Run
+
+## Commands
+
+```bash
+pip install -r requirements.txt   # 의존성 설치
+alembic upgrade head              # DB 마이그레이션 (Phase 1부터)
+python run.py                     # 서버 실행 (http://127.0.0.1:8000)
+pytest                            # 테스트 실행
+python scripts/create_admin.py <email> <password>   # 최초 관리자 생성 (Phase 1)
+docker build -t receipt-beta .    # 컨테이너 빌드 (P1-T12부터)
+```
+
+## Project Structure
+
+```
+app/
+  main.py            # FastAPI 앱, 라우트, 미들웨어, 예외 핸들러
+  config.py          # Settings — 환경변수 단일 진입점 (전 키 기본값 보유, .env 없이 동작)
+  models.py          # 파이프라인 Pydantic 모델 (DB 모델과 분리 유지)
+  db.py              # engine, get_session 의존성            (Phase 1)
+  db_models.py       # SQLModel 테이블: User, AnalysisJob     (Phase 1)
+  auth.py            # 해시/세션/require_user/require_admin   (Phase 1)
+  storage.py         # StorageBackend: LocalStorage / S3Storage (Phase 1)
+  services/          # 비즈니스 로직 — fastapi/starlette import 금지
+    mock_extractor.py / account_recommender.py / amount_validator.py
+    voucher_generator.py / excel_exporter.py / analyzer.py
+    job_service.py   # Job 생성·조회·삭제·집계                (Phase 1)
+  templates/         # base, login, signup, dashboard, job_new, job_detail, admin
+  static/
+samples/             # sample_ocr_texts.json (5종 — SAMPLE_DATA_SPEC과 일치)
+alembic/             # 마이그레이션                            (Phase 1)
+scripts/             # create_admin.py                        (Phase 1)
+storage/             # LocalStorage 저장소 (gitignore)
+tests/
+docs/
+Dockerfile, run.py, requirements.txt, .env.example
+```
+
+## Coding Rules
+
+- Python 3.12 문법 (`str | None`, `list[str]`). 금액은 전 구간 `int`(원). float 금액 금지.
+- 서비스 로직은 `app/services/`에 — 이 디렉터리에서 `fastapi`/`starlette` import 금지. 라우트는 서비스 함수만 호출한다.
+- 파이프라인 Pydantic 모델(`app/models.py`)과 DB 모델(`app/db_models.py`)을 분리 유지한다.
+- MockExtractor가 기본이자 유일한 추출기다 — API 키·외부 네트워크 없이 전체 기능과 pytest가 동작해야 한다.
+- **사용자 데이터 격리**: Job 조회·삭제·다운로드 쿼리에 반드시 `user_id` 조건 (관리자만 예외). 타인 리소스는 403이 아니라 **404** (존재 노출 금지).
+- 파일은 StorageBackend 경유로만 접근. 공개 URL·presigned URL 발급 금지, 다운로드는 권한 검증 후 앱이 스트리밍.
+- 로그에 `raw_text`·추출 결과 원문을 남기지 않는다 — Job id와 메타데이터만.
+- 모든 파일 I/O에 `encoding="utf-8"` 명시. 테스트 float 비교는 `pytest.approx`.
+- 어떤 사용자 입력에도 서버가 죽지 않는다. 추출 실패는 `None` + `missing_fields`.
+- 테스트 없이 핵심 로직을 변경하지 않는다. 새 라이브러리는 requirements.txt에 명시된 것만.
+- README 실행 명령과 실제 실행 방식이 항상 일치해야 한다.
+- 스키마 변경은 반드시 Alembic 마이그레이션으로 — `create_all` 프로덕션 사용 금지.
+
+## Do Not Do
+
+- Phase 2·3 선구현 금지: 실제 OCR API, Claude/OpenAI 호출, 이미지·PDF 업로드, ERP/SAP·RPA 연동, 승인 워크플로우.
+- React/Vue/Next.js 및 외부 JS/CSS 프레임워크(CDN 포함) 금지. HTMX도 티켓에 명시되기 전에는 도입하지 않는다.
+- Kubernetes, 마이크로서비스 분리, 멀티테넌시(조직/팀 계층), 비동기 큐/워커, 결제 기능 금지.
+- 이메일 인증·비밀번호 재설정·소셜 로그인(OAuth)·JWT 금지 — 초대코드 + 세션 쿠키만.
+- 실제 회계/세무 검증 시스템처럼 과장 금지 — "Mock 기반 Private Beta" 명시 유지.
+- 티켓(P1-T1~T13) 범위 밖 기능 추가 금지.
+
+## Definition of Done (Phase 1)
+
+- [ ] 초대코드 가입 → 로그인 → 텍스트/.txt 업로드로 Job 생성 → Dashboard/상세 조회 → Excel 다운로드 → 삭제까지 완주
+- [ ] 미로그인 접근은 /login 리다이렉트, 타인 리소스 접근은 404
+- [ ] 일일 사용량 한도 동작, 관리자 화면에서 계정 비활성화 동작
+- [ ] `pytest` 전체 통과 (Phase 0 로직 + Phase 1 인증/격리/제한, 네트워크 0건)
+- [ ] `.env` 없이 로컬 실행(SQLite + LocalStorage), `docker build` + `/health` 성공
+- [ ] `docs/DEPLOYMENT_PLAN.md`만으로 Cloud Run 배포 재현 가능
+- [ ] 로그에 영수증 원문 미기록, 비밀번호는 bcrypt 해시로만 저장
