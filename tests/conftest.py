@@ -33,6 +33,8 @@ class CsrfTestClient(TestClient):
             form_data.setdefault("csrf_token", self.csrf_token())
             if url.endswith("/delete"):
                 form_data.setdefault("confirm_delete", "yes")
+            if url.endswith("/toggle-active"):
+                form_data.setdefault("confirm_toggle", "yes")
             data = form_data
         return super().post(url, data=data, **kwargs)
 

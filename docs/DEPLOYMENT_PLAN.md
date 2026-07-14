@@ -64,6 +64,24 @@ docker push asia-northeast3-docker.pkg.dev/PROJECT_ID/receipt-beta/app:VERSION
 
 시크릿 값은 가능하면 Secret Manager로 연결한다. 아래 명령은 구조 예시이며 값을 셸 히스토리에 직접 남기지 않는 방식으로 실행한다.
 
+먼저 애플리케이션과 동일한 이미지로 단일 마이그레이션 Job을 배포하고 완료를 기다린다. 서비스 인스턴스는 기동할 때 마이그레이션을 실행하지 않는다.
+
+```bash
+gcloud run jobs deploy receipt-beta-migrate \
+  --image asia-northeast3-docker.pkg.dev/PROJECT_ID/receipt-beta/app:VERSION \
+  --region asia-northeast3 \
+  --command alembic \
+  --args upgrade,head \
+  --tasks 1 \
+  --max-retries 0 \
+  --set-env-vars APP_ENV=prod,STORAGE_BACKEND=s3,ALLOWED_HOSTS=SERVICE_HOST \
+  --set-secrets DATABASE_URL=receipt-database-url:latest,SECRET_KEY=receipt-secret-key:latest,INVITE_CODE=receipt-invite-code:latest,S3_BUCKET=receipt-s3-bucket:latest,S3_ACCESS_KEY_ID=receipt-s3-access-key:latest,S3_SECRET_ACCESS_KEY=receipt-s3-secret-key:latest
+
+gcloud run jobs execute receipt-beta-migrate --region asia-northeast3 --wait
+```
+
+마이그레이션 Job이 성공한 경우에만 서비스 리비전을 배포한다.
+
 ```bash
 gcloud run deploy receipt-beta \
   --image asia-northeast3-docker.pkg.dev/PROJECT_ID/receipt-beta/app:VERSION \
@@ -74,7 +92,7 @@ gcloud run deploy receipt-beta \
   --max-instances 3 \
   --concurrency 4 \
   --timeout 120s \
-  --set-env-vars APP_ENV=prod,STORAGE_BACKEND=s3,JOB_DAILY_LIMIT=20,MAX_UPLOAD_BYTES=1000000,MAX_DOCUMENT_BYTES=10000000,OCR_PROVIDER=mock,LLM_PROVIDER=mock \
+  --set-env-vars APP_ENV=prod,STORAGE_BACKEND=s3,ALLOWED_HOSTS=SERVICE_HOST,JOB_DAILY_LIMIT=20,BUSINESS_TIMEZONE=Asia/Seoul,MAX_UPLOAD_BYTES=1000000,MAX_DOCUMENT_BYTES=10000000,OCR_PROVIDER=mock,LLM_PROVIDER=mock \
   --set-secrets DATABASE_URL=receipt-database-url:latest,SECRET_KEY=receipt-secret-key:latest,INVITE_CODE=receipt-invite-code:latest,S3_ENDPOINT_URL=receipt-s3-endpoint:latest,S3_BUCKET=receipt-s3-bucket:latest,S3_ACCESS_KEY_ID=receipt-s3-access-key:latest,S3_SECRET_ACCESS_KEY=receipt-s3-secret-key:latest
 ```
 
@@ -96,14 +114,15 @@ curl -f https://SERVICE_URL/ready
 관리자 생성 스크립트는 프로덕션 `DATABASE_URL`을 사용해 1회 실행한다. 보안상 DB가 외부 연결을 허용하지 않으면 동일 이미지로 Cloud Run Job을 만들고 인자를 전달한다.
 
 ```bash
-DATABASE_URL="postgresql+psycopg://..." python scripts/create_admin.py admin@example.com STRONG_PASSWORD
+DATABASE_URL="postgresql+psycopg://..." python scripts/create_admin.py admin@example.com
+# 비밀번호는 화면에 표시되지 않는 getpass 프롬프트에서 입력
 ```
 
 Cloud Run Job을 쓸 때도 DB URL과 비밀번호를 셸 히스토리나 로그에 평문으로 남기지 말고 Secret Manager를 사용한다.
 
 ## 7. 마이그레이션과 롤백
 
-컨테이너 시작 시 Alembic이 최신 마이그레이션을 적용한다. 새 스키마 배포 전에는 Supabase 백업 상태를 확인하고 하위 호환 마이그레이션을 우선한다. Phase 1에서는 `create_all`을 프로덕션 시작 경로에 사용하지 않는다.
+서비스 배포 전에 단일 Cloud Run migration Job이 Alembic을 최신 리비전으로 적용한다. 새 스키마 배포 전에는 Supabase 백업 상태를 확인하고 하위 호환 마이그레이션을 우선한다. 서비스 컨테이너와 프로덕션 시작 경로에서는 `create_all` 또는 자동 마이그레이션을 사용하지 않는다. `/ready`가 DB 연결, Alembic head 일치, Storage 접근을 모두 확인한 뒤에만 트래픽을 받게 한다.
 
 문제가 생기면 이전 정상 리비전을 확인해 트래픽을 전환한다.
 

@@ -6,6 +6,7 @@ from app.config import Settings
 from app.models import ExtractedDocument
 from app.services.document_extractor import (
     ClovaOcrProvider,
+    ExtractionUnavailableError,
     ExtractionRequest,
     FallbackLlmProvider,
     HyperClovaLlmProvider,
@@ -118,11 +119,26 @@ def test_hyperclova_dash_uses_forced_function_call():
 def test_llm_failure_falls_back_to_mock(samples):
     class FailingLlm:
         def structure(self, raw_text: str) -> ExtractedDocument:
-            raise RuntimeError("provider failed")
+            raise ExtractionUnavailableError("provider failed")
 
     provider = FallbackLlmProvider(FailingLlm(), MockLlmProvider())
     result = provider.structure(samples[0]["raw_text"])
     assert result.vendor_name == "스타벅스 강남점"
+
+    result, fallback_used, provider_name = provider.structure_with_metadata(samples[0]["raw_text"])
+    assert result.vendor_name == "스타벅스 강남점"
+    assert fallback_used is True
+    assert provider_name == "mock"
+
+
+def test_llm_programming_error_does_not_fall_back(samples):
+    class BrokenLlm:
+        def structure(self, raw_text: str) -> ExtractedDocument:
+            raise RuntimeError("implementation bug")
+
+    provider = FallbackLlmProvider(BrokenLlm(), MockLlmProvider())
+    with pytest.raises(RuntimeError, match="implementation bug"):
+        provider.structure(samples[0]["raw_text"])
 
 
 def test_document_pipeline_keeps_ocr_and_llm_independent():

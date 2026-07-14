@@ -1,7 +1,10 @@
 from functools import lru_cache
+from ipaddress import ip_address
 from typing import Literal
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,11 +15,13 @@ class Settings(BaseSettings):
     ocr_provider: str = "mock"
     clova_ocr_invoke_url: str | None = None
     clova_ocr_secret: str | None = None
+    clova_ocr_allowed_hosts: str = ""
     ocr_timeout_seconds: float = Field(default=45.0, gt=0, le=120)
     llm_provider: str = "mock"
     llm_model: str = "HCX-DASH-002"
     llm_base_url: str = "https://clovastudio.stream.ntruss.com"
     clova_studio_api_key: str | None = None
+    llm_allowed_hosts: str = "clovastudio.stream.ntruss.com"
     llm_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
     database_url: str = "sqlite:///./app.db"
     secret_key: str = "REDACTED_LEGACY_SESSION_KEY"
@@ -30,8 +35,18 @@ class Settings(BaseSettings):
     s3_access_key_id: str | None = None
     s3_secret_access_key: str | None = None
     job_daily_limit: int = Field(default=20, ge=1, le=1_000)
+    business_timezone: str = "Asia/Seoul"
     max_upload_bytes: int = Field(default=1_000_000, ge=1_024, le=10_000_000)
     max_document_bytes: int = Field(default=10_000_000, ge=1_024, le=50_000_000)
+
+    @field_validator("business_timezone")
+    @classmethod
+    def validate_business_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError("BUSINESS_TIMEZONE must be a valid IANA timezone") from exc
+        return value
 
     @model_validator(mode="after")
     def validate_production_settings(self) -> "Settings":
@@ -51,18 +66,31 @@ class Settings(BaseSettings):
             errors.append("STORAGE_BACKEND must be s3 in production")
         if not all((self.s3_bucket, self.s3_access_key_id, self.s3_secret_access_key)):
             errors.append("S3 bucket and credentials are required in production")
-        if self.s3_endpoint_url and not self.s3_endpoint_url.startswith("https://"):
-            errors.append("S3_ENDPOINT_URL must use HTTPS in production")
+        if self.s3_endpoint_url:
+            errors.extend(_validate_external_url(self.s3_endpoint_url, "S3_ENDPOINT_URL"))
         if self.ocr_provider == "clova":
             if not self.clova_ocr_invoke_url or not self.clova_ocr_secret:
                 errors.append("CLOVA OCR URL and secret are required when OCR_PROVIDER=clova")
-            elif not self.clova_ocr_invoke_url.startswith("https://"):
-                errors.append("CLOVA_OCR_INVOKE_URL must use HTTPS in production")
+            else:
+                errors.extend(
+                    _validate_external_url(
+                        self.clova_ocr_invoke_url,
+                        "CLOVA_OCR_INVOKE_URL",
+                        self.clova_ocr_allowed_hosts_list,
+                    )
+                )
+                if not self.clova_ocr_allowed_hosts_list:
+                    errors.append("CLOVA_OCR_ALLOWED_HOSTS must explicitly allow the invoke host")
         if self.llm_provider == "hyperclova":
             if not self.clova_studio_api_key:
                 errors.append("CLOVA Studio API key is required when LLM_PROVIDER=hyperclova")
-            if not self.llm_base_url.startswith("https://"):
-                errors.append("LLM_BASE_URL must use HTTPS in production")
+            errors.extend(
+                _validate_external_url(
+                    self.llm_base_url,
+                    "LLM_BASE_URL",
+                    self.llm_allowed_hosts_list,
+                )
+            )
         if errors:
             raise ValueError("; ".join(errors))
         return self
@@ -70,6 +98,42 @@ class Settings(BaseSettings):
     @property
     def allowed_hosts_list(self) -> list[str]:
         return [host.strip() for host in self.allowed_hosts.split(",") if host.strip()]
+
+    @property
+    def clova_ocr_allowed_hosts_list(self) -> list[str]:
+        return [host.strip().lower() for host in self.clova_ocr_allowed_hosts.split(",") if host.strip()]
+
+    @property
+    def llm_allowed_hosts_list(self) -> list[str]:
+        return [host.strip().lower() for host in self.llm_allowed_hosts.split(",") if host.strip()]
+
+
+def _validate_external_url(
+    value: str,
+    label: str,
+    allowed_hosts: list[str] | None = None,
+) -> list[str]:
+    parsed = urlsplit(value)
+    errors: list[str] = []
+    if parsed.scheme != "https":
+        errors.append(f"{label} must use HTTPS in production")
+    if parsed.username or parsed.password:
+        errors.append(f"{label} must not contain URL credentials")
+    hostname = (parsed.hostname or "").lower()
+    if not hostname:
+        errors.append(f"{label} must contain a hostname")
+        return errors
+    if hostname == "localhost" or hostname.endswith(".localhost") or hostname.endswith(".local"):
+        errors.append(f"{label} must not target a local hostname")
+    try:
+        address = ip_address(hostname)
+    except ValueError:
+        address = None
+    if address is not None and not address.is_global:
+        errors.append(f"{label} must not target a private or reserved IP address")
+    if allowed_hosts is not None and allowed_hosts and hostname not in allowed_hosts:
+        errors.append(f"{label} host is not in the configured allowlist")
+    return errors
 
 
 @lru_cache

@@ -19,6 +19,10 @@ class StorageBackend(ABC):
     @abstractmethod
     def delete(self, key: str) -> None: ...
 
+    def check_ready(self) -> None:
+        """Verify the configured private storage can be reached without user data."""
+
+
 
 class LocalStorage(StorageBackend):
     def __init__(self, root: str | Path):
@@ -40,6 +44,13 @@ class LocalStorage(StorageBackend):
         path = self._path(key)
         if path.exists():
             path.unlink()
+
+    def check_ready(self) -> None:
+        key = ".readiness/probe"
+        self.save(key, b"ok")
+        if self.load(key) != b"ok":
+            raise OSError("local storage readiness probe failed")
+        self.delete(key)
 
 
 class S3Storage(StorageBackend):
@@ -67,6 +78,9 @@ class S3Storage(StorageBackend):
     def delete(self, key: str) -> None:
         _validate_key(key)
         self.client.delete_object(Bucket=self.bucket, Key=key)
+
+    def check_ready(self) -> None:
+        self.client.head_bucket(Bucket=self.bucket)
 
 
 def get_storage(settings: Settings) -> StorageBackend:
