@@ -186,6 +186,7 @@ def test_admin_maintenance_recovers_inactive_reviewers_stale_dispatch(
 
     response = admin_client.post("/admin/maintenance/reconcile", follow_redirects=False)
     assert response.status_code == 303
+    assert response.headers["location"] == "/admin/operations"
     with Session(test_engine) as session:
         recovered_job = session.get(AnalysisJob, stale_job_id)
         assert recovered_job.status == "failed"

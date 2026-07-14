@@ -10,7 +10,17 @@ from sqlmodel import Session, select
 
 from app.auth import hash_password
 from app.db import engine
-from app.db_models import User
+from app.db_models import AuditEvent, User
+
+
+def _role_state(user: User) -> str:
+    if user.is_admin and user.is_approver:
+        return "admin_approver"
+    if user.is_admin:
+        return "admin"
+    if user.is_approver:
+        return "approver"
+    return "user"
 
 
 def main() -> int:
@@ -25,17 +35,48 @@ def main() -> int:
     with Session(engine) as session:
         existing = session.exec(select(User).where(User.email == email)).first()
         if existing:
+            before_role = _role_state(existing)
+            approver_revoked = existing.is_approver
             existing.is_admin = True
             existing.is_approver = False
             existing.is_active = True
             existing.password_hash = hash_password(password)
             session.add(existing)
-        else:
+            session.flush()
+            if approver_revoked:
+                session.add(
+                    AuditEvent(
+                        action="user.approver_revoked",
+                        subject_type="user",
+                        subject_id=int(existing.id),
+                        before_state=before_role,
+                        after_state="admin",
+                    )
+                )
             session.add(
-                User(
-                    email=email,
-                    password_hash=hash_password(password),
-                    is_admin=True,
+                AuditEvent(
+                    action="user.admin_provisioned",
+                    subject_type="user",
+                    subject_id=int(existing.id),
+                    before_state=before_role,
+                    after_state="admin",
+                )
+            )
+        else:
+            admin = User(
+                email=email,
+                password_hash=hash_password(password),
+                is_admin=True,
+            )
+            session.add(admin)
+            session.flush()
+            session.add(
+                AuditEvent(
+                    action="user.admin_provisioned",
+                    subject_type="user",
+                    subject_id=int(admin.id),
+                    before_state=None,
+                    after_state="admin",
                 )
             )
         session.commit()

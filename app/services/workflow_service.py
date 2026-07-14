@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -22,11 +23,41 @@ from app.storage import StorageBackend
 
 logger = logging.getLogger(__name__)
 Decision = Literal["approved", "rejected"]
+APPROVAL_PAGE_SIZE = 50
+MAX_APPROVAL_CURSOR = 9_223_372_036_854_775_807
+
+
 class WorkflowError(RuntimeError):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+@dataclass(frozen=True)
+class ApprovalPage:
+    rows: list[ApprovalRequest]
+    next_cursor: int | None
+
+
+@dataclass(frozen=True)
+class ApprovalReviewRecord:
+    approval: ApprovalRequest
+    revision: VoucherRevision
+    job: AnalysisJob
+    requester: User
+    dispatch: DispatchAttempt | None
+
+
+def decode_approval_cursor(value: str | None) -> int | None:
+    if value is None or value == "":
+        return None
+    if not value.isascii() or not value.isdigit():
+        raise ValueError("invalid approval cursor")
+    cursor = int(value)
+    if cursor < 1 or cursor > MAX_APPROVAL_CURSOR:
+        raise ValueError("invalid approval cursor")
+    return cursor
 
 
 def _lock_actor(session: Session, actor: User, *, approver_required: bool) -> User:
@@ -61,6 +92,11 @@ def _source_evidence(
     storage: StorageBackend | None,
 ) -> tuple[str, str]:
     if job.source_object_key:
+        if not job.source_digest:
+            raise WorkflowError(
+                "SOURCE_DIGEST_MISSING",
+                "기존 원본의 무결성 기준이 없어 재분석이 필요합니다",
+            )
         if storage is None:
             raise WorkflowError("SOURCE_UNAVAILABLE", "원본 증빙을 검증할 수 없습니다")
         try:
@@ -74,6 +110,28 @@ def _source_evidence(
     if job.source_digest and digest != job.source_digest:
         raise WorkflowError("SOURCE_INTEGRITY_FAILED", "원본 증빙의 무결성 검증에 실패했습니다")
     return digest, kind
+
+
+def _load_job_result(job: AnalysisJob) -> VoucherAnalysisResult:
+    try:
+        return VoucherAnalysisResult.model_validate_json(job.result_json)
+    except (TypeError, ValueError) as exc:
+        raise WorkflowError(
+            "JOB_RESULT_INVALID",
+            "저장된 분석 결과를 검증하지 못했습니다. 새 분석이 필요합니다",
+        ) from exc
+
+
+def _normalize_review_comment(comment: str) -> str:
+    normalized = comment.strip()
+    if any(
+        (ord(character) < 32 and character not in "\r\n\t") or ord(character) == 127
+        for character in normalized
+    ):
+        raise WorkflowError("COMMENT_INVALID", "검토 의견에 허용되지 않는 제어문자가 있습니다")
+    if len(normalized) > 500:
+        raise WorkflowError("COMMENT_TOO_LONG", "검토 의견은 500자 이하여야 합니다")
+    return normalized
 
 
 def _build_snapshot(
@@ -163,7 +221,7 @@ def request_approval(
     job = locked_job
     if job.status != "completed" or not job.result_json:
         raise WorkflowError("JOB_NOT_READY", "완료된 분석만 승인 요청할 수 있습니다")
-    result = VoucherAnalysisResult.model_validate_json(job.result_json)
+    result = _load_job_result(job)
     snapshot = _build_snapshot(job, result, destination_provider, storage)
     payload_json = _canonical_snapshot(snapshot)
     content_hash = _content_hash(payload_json)
@@ -230,6 +288,8 @@ def decide_approval(
     storage: StorageBackend | None = None,
 ) -> ApprovalRequest:
     approver = _lock_actor(session, approver, approver_required=True)
+    if decision not in {"approved", "rejected"}:
+        raise WorkflowError("DECISION_INVALID", "지원하지 않는 승인 결정입니다")
     approval = session.exec(
         select(ApprovalRequest)
         .where(ApprovalRequest.id == approval_id)
@@ -238,13 +298,13 @@ def decide_approval(
     ).one_or_none()
     if approval is None:
         raise WorkflowError("APPROVAL_NOT_FOUND", "승인 요청을 찾을 수 없습니다")
+    if approval.status != "pending" and approval.reviewed_by_id != approver.id:
+        raise WorkflowError("APPROVAL_NOT_FOUND", "승인 요청을 찾을 수 없습니다")
     if approval.status != "pending":
         raise WorkflowError("APPROVAL_ALREADY_DECIDED", "이미 처리된 승인 요청입니다")
     if approval.requested_by_id == approver.id:
         raise WorkflowError("SELF_APPROVAL_FORBIDDEN", "요청자는 자신의 전표를 승인할 수 없습니다")
-    comment = comment.strip()
-    if len(comment) > 500:
-        raise WorkflowError("COMMENT_TOO_LONG", "검토 의견은 500자 이하여야 합니다")
+    comment = _normalize_review_comment(comment)
     if decision == "rejected" and not comment:
         raise WorkflowError("REJECTION_REASON_REQUIRED", "반려 사유를 입력해 주세요")
 
@@ -260,7 +320,7 @@ def decide_approval(
     ).one_or_none()
     if job is None or job.status != "completed" or not job.result_json:
         raise WorkflowError("JOB_NOT_READY", "완료된 분석을 찾을 수 없습니다")
-    result = VoucherAnalysisResult.model_validate_json(job.result_json)
+    result = _load_job_result(job)
     current_snapshot = _build_snapshot(
         job,
         result,
@@ -308,10 +368,12 @@ def dispatch_approved_revision(
         .execution_options(populate_existing=True)
         .with_for_update()
     ).one_or_none()
-    if approval is None or approval.status != "approved":
+    if approval is None:
+        raise WorkflowError("APPROVAL_NOT_FOUND", "승인 요청을 찾을 수 없습니다")
+    if approval.reviewed_by_id is not None and approval.reviewed_by_id != actor.id:
+        raise WorkflowError("APPROVAL_NOT_FOUND", "승인 요청을 찾을 수 없습니다")
+    if approval.status != "approved":
         raise WorkflowError("APPROVAL_REQUIRED", "승인된 전표만 전송할 수 있습니다")
-    if approval.reviewed_by_id != actor.id:
-        raise WorkflowError("REVIEWER_REQUIRED", "승인 결정을 수행한 승인자만 모의 검증할 수 있습니다")
     revision = session.get(VoucherRevision, approval.revision_id)
     if revision is None:
         raise WorkflowError("REVISION_NOT_FOUND", "전표 스냅샷을 찾을 수 없습니다")
@@ -319,7 +381,7 @@ def dispatch_approved_revision(
     job = session.get(AnalysisJob, revision.job_id)
     if job is None or job.status != "completed":
         raise WorkflowError("JOB_NOT_READY", "완료된 분석을 찾을 수 없습니다")
-    result = VoucherAnalysisResult.model_validate_json(job.result_json)
+    result = _load_job_result(job)
     current_snapshot = _build_snapshot(
         job,
         result,
@@ -557,16 +619,74 @@ def get_job_workflow(
     return revision, approval, dispatch
 
 
-def list_pending_approvals(session: Session, approver: User) -> list[ApprovalRequest]:
+def list_pending_approvals(
+    session: Session,
+    approver: User,
+    *,
+    before_id: int | None = None,
+    limit: int = APPROVAL_PAGE_SIZE,
+) -> ApprovalPage:
     if not approver.is_active or not approver.is_approver:
-        return []
-    return list(
+        return ApprovalPage(rows=[], next_cursor=None)
+    bounded_limit = min(max(limit, 1), APPROVAL_PAGE_SIZE)
+    statement = select(ApprovalRequest).where(
+        (ApprovalRequest.status == "pending")
+        | (ApprovalRequest.reviewed_by_id == approver.id)
+    )
+    if before_id is not None:
+        statement = statement.where(ApprovalRequest.id < before_id)
+    approvals = list(
         session.exec(
-            select(ApprovalRequest)
-            .where(
-                (ApprovalRequest.status == "pending")
-                | (ApprovalRequest.reviewed_by_id == approver.id)
-            )
-            .order_by(col(ApprovalRequest.requested_at))
+            statement.order_by(col(ApprovalRequest.id).desc()).limit(bounded_limit + 1)
         ).all()
     )
+    has_next = len(approvals) > bounded_limit
+    rows = approvals[:bounded_limit]
+    next_cursor = int(rows[-1].id) if has_next and rows else None
+    return ApprovalPage(rows=rows, next_cursor=next_cursor)
+
+
+def load_approval_review_records(
+    session: Session,
+    approvals: list[ApprovalRequest],
+) -> list[ApprovalReviewRecord]:
+    """Load one bounded approval page without per-row database round trips."""
+    approval_ids = [int(approval.id) for approval in approvals if approval.id is not None]
+    if not approval_ids:
+        return []
+
+    joined = session.exec(
+        select(ApprovalRequest, VoucherRevision, AnalysisJob, User)
+        .join(VoucherRevision, VoucherRevision.id == ApprovalRequest.revision_id)
+        .join(AnalysisJob, AnalysisJob.id == VoucherRevision.job_id)
+        .join(User, User.id == ApprovalRequest.requested_by_id)
+        .where(col(ApprovalRequest.id).in_(approval_ids))
+    ).all()
+    dispatches = session.exec(
+        select(DispatchAttempt)
+        .where(col(DispatchAttempt.approval_request_id).in_(approval_ids))
+        .order_by(
+            col(DispatchAttempt.approval_request_id),
+            col(DispatchAttempt.created_at).desc(),
+            col(DispatchAttempt.id).desc(),
+        )
+    ).all()
+    latest_dispatch: dict[int, DispatchAttempt] = {}
+    for dispatch in dispatches:
+        latest_dispatch.setdefault(int(dispatch.approval_request_id), dispatch)
+
+    by_approval_id = {
+        int(approval.id): ApprovalReviewRecord(
+            approval=approval,
+            revision=revision,
+            job=job,
+            requester=requester,
+            dispatch=latest_dispatch.get(int(approval.id)),
+        )
+        for approval, revision, job, requester in joined
+    }
+    return [
+        by_approval_id[approval_id]
+        for approval_id in approval_ids
+        if approval_id in by_approval_id
+    ]

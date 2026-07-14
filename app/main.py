@@ -16,7 +16,7 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import text as sql_text
 from sqlalchemy.exc import IntegrityError
-from sqlmodel import Session, func, select
+from sqlmodel import Session, select
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -36,6 +36,16 @@ from app.models import VoucherAnalysisResult
 from app.security import get_csrf_token, require_csrf
 from app.services.excel_exporter import ExcelExporter
 from app.services.audit_service import decode_audit_cursor, list_audit_events
+from app.services.retention_service import (
+    RETENTION_CONFIRMATION_PHRASE,
+    RetentionPurgeDisabled,
+    build_retention_preview,
+    purge_expired_unapproved_jobs,
+)
+from app.services.operations_service import (
+    build_operations_snapshot,
+    get_user_usage_counts,
+)
 from app.services.integration import ErpPostingAdapter, get_integration_adapter
 from app.services.job_service import (
     DailyLimitExceeded,
@@ -46,7 +56,7 @@ from app.services.job_service import (
     count_jobs_today,
     delete_job,
     fail_document_job,
-    get_job_for_owner_or_admin,
+    get_job_for_owner,
     get_job_for_user,
     list_jobs,
     process_document_job,
@@ -66,9 +76,11 @@ from app.services.document_extractor import (
 )
 from app.services.workflow_service import (
     WorkflowError,
+    decode_approval_cursor,
     decide_approval,
     dispatch_approved_revision,
     get_job_workflow,
+    load_approval_review_records,
     load_revision_snapshot,
     list_pending_approvals,
     reconcile_stale_dispatches,
@@ -113,6 +125,12 @@ PROVIDER_LABELS = {
     "mock": "Mock · 외부 전송 없음",
     "clova": "NAVER CLOVA OCR",
     "hyperclova": "HyperCLOVA X",
+}
+SOURCE_TYPE_LABELS = {
+    "text": "직접 입력",
+    "file": "텍스트 파일",
+    "image": "이미지",
+    "pdf": "PDF",
 }
 
 settings = get_settings()
@@ -210,6 +228,39 @@ async def add_security_headers(request: Request, call_next):
                     {"error": {"code": "REQUEST_TOO_LARGE", "message": "요청 크기 제한을 초과했습니다"}},
                     status_code=413,
                 )
+        if response is None:
+            buffered_messages = []
+            received_body_bytes = 0
+            while True:
+                message = await request._receive()
+                if message["type"] == "http.request":
+                    received_body_bytes += len(message.get("body", b""))
+                    if received_body_bytes > settings.max_request_bytes:
+                        response = JSONResponse(
+                            {
+                                "error": {
+                                    "code": "REQUEST_TOO_LARGE",
+                                    "message": "요청 크기 제한을 초과했습니다",
+                                }
+                            },
+                            status_code=413,
+                        )
+                        break
+                buffered_messages.append(message)
+                if message["type"] == "http.disconnect" or not message.get("more_body", False):
+                    break
+            if response is None:
+                message_index = 0
+
+                async def replay_receive():
+                    nonlocal message_index
+                    if message_index < len(buffered_messages):
+                        replayed = buffered_messages[message_index]
+                        message_index += 1
+                        return replayed
+                    return {"type": "http.request", "body": b"", "more_body": False}
+
+                request._receive = replay_receive
     if response is None:
         response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -295,6 +346,14 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+def _schema_status(session: Session) -> str:
+    migration_context = MigrationContext.configure(session.connection())
+    current_revision = migration_context.get_current_revision()
+    alembic_config = AlembicConfig(str(BASE_DIR / "alembic.ini"))
+    expected_revision = ScriptDirectory.from_config(alembic_config).get_current_head()
+    return "current" if current_revision == expected_revision else "outdated"
+
+
 @app.get("/ready")
 def ready(
     session: Session = Depends(get_session),
@@ -302,46 +361,27 @@ def ready(
 ):
     try:
         session.exec(sql_text("SELECT 1")).one()
-        migration_context = MigrationContext.configure(session.connection())
-        current_revision = migration_context.get_current_revision()
-        alembic_config = AlembicConfig(str(BASE_DIR / "alembic.ini"))
-        expected_revision = ScriptDirectory.from_config(alembic_config).get_current_head()
+        schema_status = _schema_status(session)
     except Exception:
+        session.rollback()
         return JSONResponse(
-            {"status": "not_ready", "database": "unavailable"},
+            {"status": "not_ready", "code": "DATABASE_UNAVAILABLE"},
             status_code=503,
         )
-    schema_status = "current" if current_revision == expected_revision else "outdated"
+    session.rollback()
     if schema_status != "current" and settings.app_env == "prod":
         return JSONResponse(
-            {
-                "status": "not_ready",
-                "database": "ok",
-                "schema": schema_status,
-            },
+            {"status": "not_ready", "code": "SCHEMA_OUTDATED"},
             status_code=503,
         )
     try:
         storage.check_ready()
     except Exception:
         return JSONResponse(
-            {
-                "status": "not_ready",
-                "database": "ok",
-                "schema": schema_status,
-                "storage": "unavailable",
-            },
+            {"status": "not_ready", "code": "STORAGE_UNAVAILABLE"},
             status_code=503,
         )
-    return {
-        "status": "ready",
-        "database": "ok",
-        "schema": schema_status,
-        "storage": "ok",
-        "ocr_provider": settings.ocr_provider,
-        "llm_provider": settings.llm_provider,
-        "integration_provider": settings.integration_provider,
-    }
+    return {"status": "ready"}
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -576,7 +616,14 @@ def create_job_route(
                 return _render_job_form(request, user, session, raw_text=raw_text, error="파일 인코딩을 읽을 수 없습니다", status_code=400)
             raw_text = decoded
             source_type = "file"
-            extraction_request = ExtractionRequest(raw_text=raw_text, filename=original_filename)
+            # Keep the exact uploaded bytes as the integrity evidence even when
+            # CP949 text is decoded for analysis.
+            extraction_request = ExtractionRequest(
+                raw_text=raw_text,
+                file_data=source_bytes,
+                media_type=media_type,
+                filename=original_filename,
+            )
         else:
             source_type = "pdf" if source_extension == ".pdf" else "image"
             extraction_request = ExtractionRequest(
@@ -709,16 +756,18 @@ def _render_approvals(
     approver: User,
     session: Session,
     *,
+    before_id: int | None = None,
+    has_cursor: bool = False,
     error: str | None = None,
     status_code: int = 200,
 ) -> HTMLResponse:
     rows = []
-    for approval in list_pending_approvals(session, approver):
-        revision = session.get(VoucherRevision, approval.revision_id)
-        job = session.get(AnalysisJob, revision.job_id) if revision else None
-        requester = session.get(User, approval.requested_by_id)
-        if revision is None or job is None or requester is None:
-            continue
+    page = list_pending_approvals(session, approver, before_id=before_id)
+    for record in load_approval_review_records(session, page.rows):
+        approval = record.approval
+        revision = record.revision
+        job = record.job
+        requester = record.requester
         snapshot = None
         integrity_error = None
         try:
@@ -735,7 +784,6 @@ def _render_approvals(
                 blockers.append("금액 검증 미통과")
             if snapshot.missing_fields:
                 blockers.append("필수 필드 누락")
-        _, _, dispatch = get_job_workflow(session, int(job.id))
         rows.append(
             {
                 "approval": approval,
@@ -745,13 +793,20 @@ def _render_approvals(
                 "snapshot": snapshot,
                 "integrity_error": integrity_error,
                 "dispatch_blockers": blockers,
-                "dispatch": dispatch,
+                "dispatch": record.dispatch,
             }
         )
     return templates.TemplateResponse(
         request=request,
         name="approvals.html",
-        context=_context(request, approver, rows=rows, page_error=error),
+        context=_context(
+            request,
+            approver,
+            rows=rows,
+            page_error=error,
+            next_cursor=page.next_cursor,
+            has_cursor=has_cursor,
+        ),
         status_code=status_code,
     )
 
@@ -759,10 +814,21 @@ def _render_approvals(
 @app.get("/approvals", response_class=HTMLResponse)
 def approvals_page(
     request: Request,
+    cursor: str | None = None,
     approver: User = Depends(require_approver),
     session: Session = Depends(get_session),
 ):
-    return _render_approvals(request, approver, session)
+    try:
+        before_id = decode_approval_cursor(cursor)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="invalid approval cursor")
+    return _render_approvals(
+        request,
+        approver,
+        session,
+        before_id=before_id,
+        has_cursor=before_id is not None,
+    )
 
 
 @app.post("/approvals/{approval_id}/decision")
@@ -791,6 +857,8 @@ def approval_decision_route(
             storage,
         )
     except WorkflowError as exc:
+        if exc.code == "APPROVAL_NOT_FOUND":
+            raise HTTPException(status_code=404, detail="approval not found")
         return _render_approvals(
             request,
             approver,
@@ -825,6 +893,8 @@ def dispatch_approval_route(
             storage,
         )
     except WorkflowError as exc:
+        if exc.code == "APPROVAL_NOT_FOUND":
+            raise HTTPException(status_code=404, detail="approval not found")
         return _render_approvals(
             request,
             approver,
@@ -847,7 +917,7 @@ def download_excel(
     session: Session = Depends(get_session),
     storage: StorageBackend = Depends(get_storage_backend),
 ):
-    job = get_job_for_owner_or_admin(session, job_id, user, for_update=True)
+    job = get_job_for_owner(session, job_id, user, for_update=True)
     if job is None:
         raise HTTPException(status_code=404, detail="job not found")
     if job.status != "completed":
@@ -900,11 +970,13 @@ def download_source(
     job = get_job_for_user(session, job_id, user)
     if job is None or not job.source_object_key:
         raise HTTPException(status_code=404, detail="source not found")
+    if not job.source_digest:
+        raise HTTPException(status_code=409, detail="source integrity unavailable")
     try:
         data = storage.load(job.source_object_key)
     except Exception:
         raise HTTPException(status_code=503, detail="source unavailable")
-    if job.source_digest and hashlib.sha256(data).hexdigest() != job.source_digest:
+    if hashlib.sha256(data).hexdigest() != job.source_digest:
         raise HTTPException(status_code=409, detail="source integrity check failed")
     suffix = Path(job.source_object_key).suffix.lower()
     media_type = DOCUMENT_MEDIA_TYPES.get(suffix, "application/octet-stream")
@@ -929,7 +1001,7 @@ def delete_job_route(
 ):
     if confirm_delete != "yes":
         raise HTTPException(status_code=400, detail="delete confirmation required")
-    job = get_job_for_owner_or_admin(session, job_id, user)
+    job = get_job_for_owner(session, job_id, user)
     if job is None:
         raise HTTPException(status_code=404, detail="job not found")
     try:
@@ -987,12 +1059,18 @@ def admin_page(
     session: Session = Depends(get_session),
 ):
     users = list(session.exec(select(User).order_by(User.created_at)).all())
+    usage_by_user = get_user_usage_counts(session, settings.business_timezone)
     rows = []
     for listed_user in users:
-        count = session.exec(
-            select(func.count()).select_from(AnalysisJob).where(AnalysisJob.user_id == listed_user.id)
-        ).one()
-        rows.append({"user": listed_user, "job_count": int(count)})
+        usage = usage_by_user.get(int(listed_user.id))
+        rows.append(
+            {
+                "user": listed_user,
+                "stored_job_count": usage.stored_jobs if usage else 0,
+                "total_attempts": usage.total_attempts if usage else 0,
+                "today_attempts": usage.today_attempts if usage else 0,
+            }
+        )
     return templates.TemplateResponse(
         request=request,
         name="admin.html",
@@ -1000,7 +1078,67 @@ def admin_page(
             request,
             admin,
             rows=rows,
-            stale_minutes=settings.processing_stale_minutes,
+        ),
+    )
+
+
+@app.get("/admin/operations", response_class=HTMLResponse)
+def admin_operations_page(
+    request: Request,
+    admin: User = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    snapshot = build_operations_snapshot(
+        session,
+        window_days=settings.operations_window_days,
+        stale_minutes=settings.processing_stale_minutes,
+    )
+    try:
+        schema_status = _schema_status(session)
+        database_kind = session.connection().dialect.name
+    except Exception:
+        schema_status = "unavailable"
+        database_kind = "unavailable"
+    runtime = {
+        "environment": settings.app_env,
+        "database": database_kind,
+        "storage": settings.storage_backend,
+        "schema": schema_status,
+        "ocr": settings.ocr_provider,
+        "llm": settings.llm_provider,
+        "integration": settings.integration_provider,
+    }
+    runtime_blockers = []
+    if settings.app_env != "prod":
+        runtime_blockers.append("APP_ENV가 prod가 아니므로 운영 보안 설정이 강제되지 않습니다.")
+    if database_kind != "postgresql":
+        runtime_blockers.append("DB가 Postgres가 아니므로 다중 인스턴스 실사용을 허용할 수 없습니다.")
+    if settings.storage_backend != "s3":
+        runtime_blockers.append("Storage가 S3 호환 비공개 저장소가 아니므로 영속성을 보장할 수 없습니다.")
+    if schema_status != "current":
+        runtime_blockers.append("Alembic 스키마가 현재 애플리케이션 버전과 일치하지 않습니다.")
+    runtime_warnings = []
+    if settings.ocr_provider == "mock" or settings.llm_provider == "mock":
+        runtime_warnings.append(
+            "Mock Provider가 포함되어 분석 결과가 실제 AI 처리 결과가 아닐 수 있습니다."
+        )
+    if settings.integration_provider in {"disabled", "dry_run"}:
+        runtime_warnings.append(
+            "외부 전표 전송은 비활성 또는 dry-run이며 실제 ERP로 전송되지 않습니다."
+        )
+    if snapshot.active_approvers == 0:
+        runtime_warnings.append("활성 승인자가 없어 승인 요청을 처리할 수 없습니다.")
+    return templates.TemplateResponse(
+        request=request,
+        name="admin_operations.html",
+        context=_context(
+            request,
+            admin,
+            snapshot=snapshot,
+            runtime=runtime,
+            runtime_blockers=runtime_blockers,
+            runtime_warnings=runtime_warnings,
+            status_labels=JOB_STATUS_LABELS,
         ),
     )
 
@@ -1020,8 +1158,71 @@ def admin_audit_page(
     return templates.TemplateResponse(
         request=request,
         name="admin_audit.html",
-        context=_context(request, admin, page=page),
+        context=_context(request, admin, page=page, has_cursor=before_id is not None),
     )
+
+
+@app.get("/admin/retention", response_class=HTMLResponse)
+def admin_retention_page(
+    request: Request,
+    admin: User = Depends(require_admin),
+    session: Session = Depends(get_session),
+):
+    preview = build_retention_preview(
+        session,
+        retention_days=settings.data_retention_days,
+    )
+    return templates.TemplateResponse(
+        request=request,
+        name="admin_retention.html",
+        context=_context(
+            request,
+            admin,
+            preview=preview,
+            retention_days=settings.data_retention_days,
+            batch_size=settings.retention_batch_size,
+            purge_enabled=settings.retention_purge_enabled,
+            confirmation_phrase=RETENTION_CONFIRMATION_PHRASE,
+            status_labels=JOB_STATUS_LABELS,
+            source_type_labels=SOURCE_TYPE_LABELS,
+        ),
+    )
+
+
+@app.post("/admin/retention/purge")
+def purge_retained_jobs(
+    request: Request,
+    confirmation: str = Form(""),
+    admin: User = Depends(require_admin),
+    session: Session = Depends(get_session),
+    storage: StorageBackend = Depends(get_storage_backend),
+    _csrf: None = Depends(require_csrf),
+):
+    if confirmation != RETENTION_CONFIRMATION_PHRASE:
+        raise HTTPException(status_code=400, detail="retention confirmation required")
+    try:
+        result = purge_expired_unapproved_jobs(
+            session,
+            storage,
+            int(admin.id),
+            retention_days=settings.data_retention_days,
+            batch_size=settings.retention_batch_size,
+            enabled=settings.retention_purge_enabled,
+        )
+    except RetentionPurgeDisabled:
+        raise HTTPException(status_code=409, detail="retention purge is disabled")
+    skipped = result.skipped_missing + result.skipped_ineligible + result.skipped_protected
+    failures = result.storage_failed + result.finalize_failed + result.unexpected_failed
+    _set_flash(
+        request,
+        (
+            f"보존 정리 완료: 삭제 {result.deleted}건, 제외 {skipped}건, "
+            f"실패 {failures}건, 미처리 {result.not_attempted}건. "
+            "삭제 대기 항목은 운영 복구에서 다시 확인하세요."
+        ),
+        "warning" if failures else "success",
+    )
+    return RedirectResponse("/admin/retention", status_code=303)
 
 
 @app.post("/admin/maintenance/reconcile")
@@ -1050,7 +1251,7 @@ def reconcile_maintenance(
         request,
         f"중단 작업 점검 완료: 분석 {jobs}건, 모의 검증 {dispatches}건, 삭제 {deletions}건을 안전 상태로 전환했습니다.",
     )
-    return RedirectResponse("/admin", status_code=303)
+    return RedirectResponse("/admin/operations", status_code=303)
 
 
 @app.post("/admin/users/{user_id}/toggle-active")

@@ -11,7 +11,7 @@ from sqlmodel import Session
 
 from app.config import Settings
 from app.db_engine import create_database_engine
-from app.db_models import AnalysisJob, User
+from app.db_models import AnalysisJob, UsageEvent, User
 from app.services.preflight import PreflightCheck, has_failures, run_preflight
 from app.storage import LocalStorage, StorageBackend
 
@@ -63,6 +63,7 @@ def test_preflight_passes_critical_checks_and_only_returns_safe_fields(
     assert components["database"].code == "database_reachable"
     assert components["schema"].code == "schema_at_head"
     assert components["immutability"].code == "immutability_triggers_present"
+    assert components["usage_ledger"].code == "usage_ledger_complete"
     assert components["role_separation"].code == "active_roles_missing"
     assert all(set(check.to_dict()) == {"component", "status", "code"} for check in checks)
     assert not list((storage_root / ".preflight").glob("*.probe"))
@@ -88,6 +89,61 @@ def test_preflight_detects_missing_immutable_trigger(migrated_database, tmp_path
     assert has_failures(checks)
 
 
+def test_preflight_rejects_head_stamped_database_missing_usage_ledger(
+    migrated_database,
+    tmp_path,
+):
+    settings, engine, _ = migrated_database
+    with engine.begin() as connection:
+        connection.execute(text("DROP TABLE usageevent"))
+
+    checks = run_preflight(
+        settings,
+        PROJECT_ROOT / "alembic.ini",
+        engine=engine,
+        storage=LocalStorage(tmp_path / "storage"),
+    )
+
+    assert _by_component(checks)["schema"].code == "schema_at_head"
+    assert _by_component(checks)["immutability"] == PreflightCheck(
+        "immutability",
+        "fail",
+        "immutability_trigger_missing",
+    )
+    assert has_failures(checks)
+
+
+def test_preflight_rejects_job_missing_usage_event(migrated_database, tmp_path):
+    settings, engine, _ = migrated_database
+    with Session(engine, expire_on_commit=False) as session:
+        user = User(email="missing-ledger@example.com", password_hash="hash")
+        session.add(user)
+        session.commit()
+        session.add(
+            AnalysisJob(
+                user_id=int(user.id),
+                status="completed",
+                raw_text="private evidence",
+                result_json="{}",
+            )
+        )
+        session.commit()
+
+    checks = run_preflight(
+        settings,
+        PROJECT_ROOT / "alembic.ini",
+        engine=engine,
+        storage=LocalStorage(tmp_path / "storage"),
+    )
+
+    assert _by_component(checks)["usage_ledger"] == PreflightCheck(
+        "usage_ledger",
+        "fail",
+        "usage_ledger_incomplete",
+    )
+    assert has_failures(checks)
+
+
 def test_preflight_warns_for_stale_job_and_accepts_separated_roles(
     migrated_database,
     tmp_path,
@@ -103,12 +159,19 @@ def test_preflight_warns_for_stale_job_and_accepts_separated_roles(
         session.add(admin)
         session.add(approver)
         session.commit()
+        job = AnalysisJob(
+            user_id=int(admin.id),
+            status="processing",
+            raw_text="private evidence",
+            processing_started_at=datetime.now(timezone.utc) - timedelta(minutes=30),
+        )
+        session.add(job)
+        session.flush()
         session.add(
-            AnalysisJob(
+            UsageEvent(
                 user_id=int(admin.id),
-                status="processing",
-                raw_text="private evidence",
-                processing_started_at=datetime.now(timezone.utc) - timedelta(minutes=30),
+                job_id=int(job.id),
+                source_type="text",
             )
         )
         session.commit()
@@ -128,6 +191,44 @@ def test_preflight_warns_for_stale_job_and_accepts_separated_roles(
     assert "admin-preflight" not in serialized
 
 
+def test_preflight_warns_when_any_active_admin_is_also_an_approver(
+    migrated_database,
+    tmp_path,
+):
+    settings, engine, _ = migrated_database
+    with Session(engine) as session:
+        session.add_all(
+            [
+                User(
+                    email="dual-role-a@example.com",
+                    password_hash="hash",
+                    is_admin=True,
+                    is_approver=True,
+                ),
+                User(
+                    email="dual-role-b@example.com",
+                    password_hash="hash",
+                    is_admin=True,
+                    is_approver=True,
+                ),
+            ]
+        )
+        session.commit()
+
+    checks = run_preflight(
+        settings,
+        PROJECT_ROOT / "alembic.ini",
+        engine=engine,
+        storage=LocalStorage(tmp_path / "storage"),
+    )
+
+    assert _by_component(checks)["role_separation"] == PreflightCheck(
+        "role_separation",
+        "warn",
+        "active_roles_not_separated",
+    )
+
+
 class CleanupFailingStorage(StorageBackend):
     def save(self, key: str, data: bytes) -> None:
         pass
@@ -137,6 +238,11 @@ class CleanupFailingStorage(StorageBackend):
 
     def delete(self, key: str) -> None:
         raise OSError("secret-object-key")
+
+
+class ReadinessFailingStorage(CleanupFailingStorage):
+    def check_ready(self) -> None:
+        raise OSError("private-bucket-name")
 
 
 def test_preflight_sanitizes_storage_cleanup_failure(migrated_database):
@@ -151,6 +257,24 @@ def test_preflight_sanitizes_storage_cleanup_failure(migrated_database):
 
     assert _by_component(checks)["storage"].code == "storage_cleanup_failed"
     assert "secret-object-key" not in serialized
+
+
+def test_preflight_requires_storage_readiness_and_hides_exception(migrated_database):
+    settings, engine, _ = migrated_database
+    checks = run_preflight(
+        settings,
+        PROJECT_ROOT / "alembic.ini",
+        engine=engine,
+        storage=ReadinessFailingStorage(),
+    )
+    serialized = json.dumps([check.to_dict() for check in checks])
+
+    assert _by_component(checks)["storage"] == PreflightCheck(
+        "storage",
+        "fail",
+        "storage_readiness_failed",
+    )
+    assert "private-bucket-name" not in serialized
 
 
 def test_preflight_cli_emits_json_only_and_hides_invalid_configuration(tmp_path):

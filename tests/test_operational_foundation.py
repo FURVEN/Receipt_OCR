@@ -26,6 +26,7 @@ def test_non_sqlite_engine_uses_bounded_pool_settings(monkeypatch):
         db_max_overflow=2,
         db_pool_timeout_seconds=7,
         db_pool_recycle_seconds=240,
+        db_connect_timeout_seconds=6,
     )
 
     assert create_database_engine(settings) is sentinel
@@ -36,6 +37,7 @@ def test_non_sqlite_engine_uses_bounded_pool_settings(monkeypatch):
         "max_overflow": 2,
         "pool_timeout": 7,
         "pool_recycle": 240,
+        "connect_args": {"connect_timeout": 6},
     }
 
 
@@ -86,6 +88,25 @@ def test_s3_client_has_bounded_timeout_and_retry_config(monkeypatch):
     assert config.connect_timeout == pytest.approx(2.5)
     assert config.read_timeout == pytest.approx(8.5)
     assert config.retries == {"mode": "standard", "total_max_attempts": 2}
+
+
+def test_s3_total_operation_budget_is_bounded():
+    with pytest.raises(ValueError, match="S3 connect/read/retry budget"):
+        Settings(
+            s3_connect_timeout_seconds=10,
+            s3_read_timeout_seconds=20,
+            s3_retry_max_attempts=3,
+        )
+
+
+def test_s3_total_operation_budget_accepts_documented_boundary():
+    settings = Settings(
+        s3_connect_timeout_seconds=5,
+        s3_read_timeout_seconds=10,
+        s3_retry_max_attempts=3,
+    )
+
+    assert settings.s3_connect_timeout_seconds == pytest.approx(5)
 
 
 def test_local_readiness_uses_unique_keys_and_always_cleans_up(tmp_path, monkeypatch):

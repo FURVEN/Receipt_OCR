@@ -27,7 +27,7 @@
   <main id="main-content" tabindex="-1">
     <div class="beta-notice" role="note">
       <strong>AI 보조 Private Beta</strong><span>결과는 원본 증빙과 대조해 확인해 주세요.</span>
-      {% if ocr_provider == 'mock' and llm_provider == 'mock' %}<span class="mode-badge">Mock 모드</span>{% endif %}
+      {% if ocr_provider == 'mock' or llm_provider == 'mock' or integration_provider in ['disabled', 'dry_run'] %}<span class="mode-badge">OCR {{ 'Mock' if ocr_provider == 'mock' else '연동' }} · LLM {{ 'Mock' if llm_provider == 'mock' else '연동' }} · ERP {{ '비활성' if integration_provider == 'disabled' else 'Dry-run' }}</span>{% endif %}
     </div>
     {% if flash %}<p class="alert alert-{{ flash.tone }}" role="status">{{ flash.message }}</p>{% endif %}
     {% block content %}{% endblock %}

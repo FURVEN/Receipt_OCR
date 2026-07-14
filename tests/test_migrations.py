@@ -31,7 +31,7 @@ def test_alembic_upgrades_fresh_database_to_head(tmp_path):
             row[1]
             for row in connection.execute("PRAGMA table_info('analysisjob')").fetchall()
         }
-    assert revision == ("0005",)
+    assert revision == ("0006",)
     assert {
         "error_code",
         "fallback_used",
@@ -97,8 +97,13 @@ def test_alembic_upgrades_existing_0003_database_without_losing_users(tmp_path):
             ("existing@example.com",),
         ).fetchone()
         revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()
+        approval_indexes = {
+            row[1]
+            for row in connection.execute("PRAGMA index_list('approvalrequest')").fetchall()
+        }
     assert user == ("existing@example.com", 0)
-    assert revision == ("0005",)
+    assert revision == ("0006",)
+    assert "ix_approvalrequest_reviewed_by_id" in approval_indexes
 
     third = subprocess.run(
         [sys.executable, "-m", "alembic", "downgrade", "0003"],
@@ -208,7 +213,7 @@ def test_usage_event_migration_backfills_and_protects_ledger(tmp_path):
             )
         }
 
-        assert revision == ("0005",)
+        assert revision == ("0006",)
         assert events == [
             (user_id, 1, "text", "2026-07-13 23:00:00"),
             (user_id, 2, "image", "2026-07-14 01:00:00"),

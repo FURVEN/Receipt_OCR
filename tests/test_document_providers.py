@@ -10,10 +10,12 @@ from app.services.document_extractor import (
     ExtractionRequest,
     FallbackLlmProvider,
     HyperClovaLlmProvider,
+    OCR_PROVIDER_FACTORIES,
     LLM_PROVIDER_FACTORIES,
     MockLlmProvider,
     ProviderDocumentExtractor,
     get_document_extractor,
+    register_ocr_provider,
     register_llm_provider,
 )
 
@@ -188,11 +190,39 @@ def test_provider_registry_accepts_additional_llm():
     try:
         extractor = get_document_extractor(Settings(llm_provider="custom-test"))
         assert extractor.llm.__class__ is CustomLlm
+        outcome = extractor.extract_outcome(
+            ExtractionRequest(raw_text="[영수증]\n가게\n합계 1,000")
+        )
+        assert outcome.llm_provider == "custom-test"
     finally:
         if original is None:
             LLM_PROVIDER_FACTORIES.pop("custom-test", None)
         else:
             LLM_PROVIDER_FACTORIES["custom-test"] = original
+
+
+def test_provider_registry_ids_are_preserved_in_extraction_outcome():
+    class CustomOcr:
+        def extract_text(self, request: ExtractionRequest) -> str:
+            return "[영수증]\n커스텀 상점\n합계 1,000"
+
+    original_ocr = OCR_PROVIDER_FACTORIES.get("custom-ocr")
+    register_ocr_provider("custom-ocr", lambda settings, client: CustomOcr())
+    try:
+        extractor = get_document_extractor(
+            Settings(ocr_provider="custom-ocr", llm_provider="mock")
+        )
+        outcome = extractor.extract_outcome(
+            ExtractionRequest(file_data=b"image", media_type="image/png")
+        )
+        assert outcome.ocr_provider == "custom-ocr"
+        assert outcome.llm_provider == "mock"
+        assert outcome.fallback_used is False
+    finally:
+        if original_ocr is None:
+            OCR_PROVIDER_FACTORIES.pop("custom-ocr", None)
+        else:
+            OCR_PROVIDER_FACTORIES["custom-ocr"] = original_ocr
 
 
 def test_factory_builds_clova_and_hyperclova_providers():
