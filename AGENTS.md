@@ -28,6 +28,7 @@ Codex 작업 지침 파일. 이 저장소에서 작업하는 에이전트는 코
 7. `docs/IMPLEMENTATION_TICKETS.md` — Phase 0 티켓 상세 (FINAL_HANDOVER §5의 수정 사항이 우선)
 8. `docs/SAMPLE_DATA_SPEC.md` — 샘플 데이터·기대값의 단일 출처
 9. `docs/TEST_CASES.md` — Phase 0 로직 테스트 정의
+10. `docs/SECURITY_DESIGN_CHECKLIST.md` — 큰 변경의 보안·디자인 검토 게이트
 
 `docs/`의 1차 설계 문서(PROJECT_BRIEF, REQUIREMENTS, ARCHITECTURE, DATA_MODEL, API_SPEC, FOLDER_STRUCTURE, TEST_PLAN)는 배경 참고용이다. 특히 그 문서들의 "DB 없음·무저장·로그인 없음" 원칙은 **Phase 0에만 유효**하며 Phase 1 작업에서는 적용하지 않는다.
 
@@ -90,6 +91,7 @@ Dockerfile, run.py, requirements.txt, .env.example
 - 테스트 없이 핵심 로직을 변경하지 않는다. 새 라이브러리는 requirements.txt에 명시된 것만.
 - README 실행 명령과 실제 실행 방식이 항상 일치해야 한다.
 - 스키마 변경은 반드시 Alembic 마이그레이션으로 — `create_all` 프로덕션 사용 금지.
+- 큰 변경은 구현 전후 `docs/SECURITY_DESIGN_CHECKLIST.md`를 점검하고, 결과를 커밋/PR 본문에 남긴다.
 
 ## Do Not Do
 

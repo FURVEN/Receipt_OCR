@@ -35,6 +35,17 @@ def test_security_headers_are_set(client):
     assert response.headers["cache-control"] == "no-store"
 
 
+def test_ready_reports_database_and_provider_state(client):
+    response = client.get("/ready")
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ready",
+        "database": "ok",
+        "ocr_provider": "mock",
+        "llm_provider": "mock",
+    }
+
+
 def test_production_rejects_default_security_settings():
     with pytest.raises(ValidationError, match="SECRET_KEY"):
         Settings(app_env="prod")
