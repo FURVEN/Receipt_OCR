@@ -40,3 +40,9 @@ def require_admin(user: User = Depends(require_user)) -> User:
     if not user.is_admin:
         raise HTTPException(status_code=403, detail="admin required")
     return user
+
+
+def require_approver(user: User = Depends(require_user)) -> User:
+    if not user.is_approver:
+        raise HTTPException(status_code=403, detail="approver required")
+    return user

@@ -284,9 +284,15 @@ class FallbackLlmProvider:
 
 
 class ProviderDocumentExtractor:
-    def __init__(self, ocr: OcrProvider, llm: LlmProvider):
+    def __init__(
+        self,
+        ocr: OcrProvider,
+        llm: LlmProvider,
+        max_text_chars: int = 100_000,
+    ):
         self.ocr = ocr
         self.llm = llm
+        self.max_text_chars = max_text_chars
 
     def extract(self, request: ExtractionRequest) -> ExtractedDocument:
         return self.extract_outcome(request).document
@@ -299,6 +305,8 @@ class ProviderDocumentExtractor:
             ocr_provider = self.ocr.__class__.__name__.removesuffix("OcrProvider").lower()
         if not raw_text.strip():
             raise ValueError("raw_text is empty")
+        if len(raw_text) > self.max_text_chars:
+            raise ExtractionUnavailableError("OCR 텍스트 길이 제한을 초과했습니다")
         if isinstance(self.llm, FallbackLlmProvider):
             document, fallback_used, llm_provider = self.llm.structure_with_metadata(raw_text)
         else:
@@ -380,4 +388,5 @@ def get_document_extractor(
     return ProviderDocumentExtractor(
         ocr_factory(settings, ocr_client),
         llm_factory(settings, llm_client),
+        settings.max_ocr_text_chars,
     )

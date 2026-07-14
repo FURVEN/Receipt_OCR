@@ -1,8 +1,9 @@
+import hashlib
 from pathlib import Path
 
 from sqlmodel import Session, select
 
-from app.db_models import AnalysisJob
+from app.db_models import AnalysisJob, ApprovalRequest, VoucherRevision
 from app.main import app, get_document_extractor_backend, settings
 from app.models import ExtractedDocument
 from app.services.document_extractor import (
@@ -13,6 +14,7 @@ from app.services.document_extractor import (
     ProviderDocumentExtractor,
     UnavailableOcrProvider,
 )
+from tests.conftest import create_user
 
 
 def test_create_text_job_redirects_to_detail(user_client, samples):
@@ -73,7 +75,7 @@ def test_fallback_provenance_is_persisted_and_visible(user_client, samples, test
         follow_redirects=False,
     )
     detail = user_client.get(response.headers["location"])
-    assert "Mock fallback 결과" in detail.text
+    assert "규칙 기반 대체 결과" in detail.text
     with Session(test_engine) as session:
         job = session.exec(select(AnalysisJob)).one()
         assert job.fallback_used is True
@@ -136,6 +138,7 @@ def test_upload_png_creates_completed_job_with_extractor(user_client, test_engin
         assert job.source_type == "image"
         assert job.source_object_key == f"users/1/jobs/{job.id}/source.png"
         assert job.raw_text.startswith("이미지 상점")
+        assert job.source_digest == hashlib.sha256(image_bytes).hexdigest()
         assert app.state.storage.load(job.source_object_key) == image_bytes
 
 
@@ -143,6 +146,16 @@ def test_upload_unsupported_extension_rejected(user_client):
     response = user_client.post("/jobs", files={"file": ("receipt.exe", b"data", "application/octet-stream")})
     assert response.status_code == 400
     assert "PDF 파일만" in response.text
+
+
+def test_upload_rejects_excessive_filename(user_client, monkeypatch):
+    monkeypatch.setattr(settings, "max_filename_chars", 12)
+    response = user_client.post(
+        "/jobs",
+        files={"file": ("very-long-receipt-name.txt", b"receipt", "text/plain")},
+    )
+    assert response.status_code == 400
+    assert "파일 이름이 너무 깁니다" in response.text
 
 
 def test_upload_rejects_mismatched_file_signature(user_client, test_engine):
@@ -213,9 +226,9 @@ def test_no_date_text_no_crash(user_client):
 
 def test_dashboard_shows_only_owner_jobs(user_client, test_engine, samples):
     user_client.post("/jobs", data={"raw_text": samples[0]["raw_text"]})
+    other = create_user(test_engine, "dashboard-other@example.com")
     with Session(test_engine) as session:
-        other_id = session.exec(select(AnalysisJob.user_id)).first()
-        session.add(AnalysisJob(user_id=int(other_id) + 100, raw_text="secret-vendor", result_json="{}"))
+        session.add(AnalysisJob(user_id=int(other.id), raw_text="secret-vendor", result_json="{}"))
         session.commit()
     dashboard = user_client.get("/dashboard")
     assert "스타벅스 강남점" in dashboard.text
@@ -234,3 +247,111 @@ def test_excel_download_and_cache(user_client, samples, test_engine):
         assert key == f"users/1/jobs/{job_id}/voucher.xlsx"
     second = user_client.get(f"/jobs/{job_id}/excel")
     assert second.content == first.content
+
+
+def test_approver_cannot_delete_requesters_job(
+    user_client,
+    samples,
+    test_engine,
+):
+    created = user_client.post(
+        "/jobs",
+        files={"file": ("receipt.txt", samples[0]["raw_text"].encode("utf-8"), "text/plain")},
+        follow_redirects=False,
+    )
+    job_id = int(created.headers["location"].rsplit("/", 1)[-1])
+    requested = user_client.post(
+        f"/jobs/{job_id}/approval-request",
+        follow_redirects=False,
+    )
+    assert requested.status_code == 303
+
+    with Session(test_engine) as session:
+        job = session.get(AnalysisJob, job_id)
+        source_path = app.state.storage.root / job.source_object_key
+        assert source_path.exists()
+
+    create_user(test_engine, "reviewer-delete@example.com", is_approver=True)
+    user_client.post("/logout")
+    user_client.post(
+        "/login",
+        data={"email": "reviewer-delete@example.com", "password": "password123"},
+    )
+    response = user_client.post(f"/jobs/{job_id}/delete", follow_redirects=False)
+
+    assert response.status_code == 404
+    assert source_path.exists()
+    with Session(test_engine) as session:
+        assert session.get(AnalysisJob, job_id) is not None
+        revision = session.exec(
+            select(VoucherRevision).where(VoucherRevision.job_id == job_id)
+        ).one()
+        assert session.exec(
+            select(ApprovalRequest).where(ApprovalRequest.revision_id == revision.id)
+        ).one()
+
+
+def test_owner_cannot_delete_job_after_approval_request(
+    user_client,
+    samples,
+    test_engine,
+):
+    created = user_client.post(
+        "/jobs",
+        files={"file": ("receipt.txt", samples[0]["raw_text"].encode("utf-8"), "text/plain")},
+        follow_redirects=False,
+    )
+    job_id = int(created.headers["location"].rsplit("/", 1)[-1])
+    assert user_client.get(f"/jobs/{job_id}/excel").status_code == 200
+    requested = user_client.post(
+        f"/jobs/{job_id}/approval-request",
+        follow_redirects=False,
+    )
+    assert requested.status_code == 303
+
+    with Session(test_engine) as session:
+        job = session.get(AnalysisJob, job_id)
+        source_path = app.state.storage.root / job.source_object_key
+        excel_path = app.state.storage.root / job.excel_object_key
+        revision = session.exec(
+            select(VoucherRevision).where(VoucherRevision.job_id == job_id)
+        ).one()
+        approval_id = session.exec(
+            select(ApprovalRequest.id).where(ApprovalRequest.revision_id == revision.id)
+        ).one()
+        assert source_path.exists() and excel_path.exists()
+
+    response = user_client.post(f"/jobs/{job_id}/delete", follow_redirects=False)
+
+    assert response.status_code == 409
+    assert "승인 절차가 시작된 분석은 감사 이력 보호를 위해 삭제할 수 없습니다" in response.text
+    assert source_path.exists() and excel_path.exists()
+    with Session(test_engine) as session:
+        assert session.get(AnalysisJob, job_id) is not None
+        assert session.get(VoucherRevision, revision.id) is not None
+        assert session.get(ApprovalRequest, approval_id) is not None
+
+
+def test_tampered_source_is_blocked_from_download_and_approval(
+    user_client,
+    samples,
+    test_engine,
+):
+    created = user_client.post(
+        "/jobs",
+        files={"file": ("receipt.txt", samples[0]["raw_text"].encode("utf-8"), "text/plain")},
+        follow_redirects=False,
+    )
+    job_id = int(created.headers["location"].rsplit("/", 1)[-1])
+    with Session(test_engine) as session:
+        key = session.get(AnalysisJob, job_id).source_object_key
+    app.state.storage.save(key, b"tampered evidence")
+
+    assert user_client.get(f"/jobs/{job_id}/source").status_code == 409
+    approval = user_client.post(
+        f"/jobs/{job_id}/approval-request",
+        follow_redirects=False,
+    )
+    assert approval.status_code == 400
+    with Session(test_engine) as session:
+        assert session.exec(select(VoucherRevision)).first() is None

@@ -36,6 +36,19 @@ def test_security_headers_are_set(client):
     assert response.headers["cache-control"] == "no-store"
 
 
+def test_request_content_length_limit_rejects_before_form_parsing(client, monkeypatch):
+    monkeypatch.setattr(settings, "max_request_bytes", 100)
+    response = client.post(
+        "/login",
+        data={"email": "user@example.com", "password": "password123"},
+        headers={"content-length": "101"},
+        auto_csrf=False,
+    )
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "REQUEST_TOO_LARGE"
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+
 def test_ready_reports_database_and_provider_state(client):
     response = client.get("/ready")
     assert response.status_code == 200
@@ -46,6 +59,7 @@ def test_ready_reports_database_and_provider_state(client):
         "storage": "ok",
         "ocr_provider": "mock",
         "llm_provider": "mock",
+        "integration_provider": "disabled",
     }
 
 

@@ -14,7 +14,10 @@
 - 추출 → 계정과목 추천 → 금액 검증 → 3라인 전표 초안 → Excel 변환
 - 사용자별 Dashboard·상세·다운로드·삭제와 타인 리소스 404 격리
 - 비공개 Local/S3 호환 Storage, Excel 최초 생성 후 캐시
-- 일일 분석 한도와 관리자 계정 활성/비활성 관리
+- 일일 분석 한도와 관리자 계정·승인자 역할 분리 관리
+- 검증·fallback·Provider·원본 digest까지 묶은 불변 승인 Revision, 분리 승인/반려, 원문 없는 감사 이벤트
+- 기본 비활성 ERP/RPA 어댑터와 네트워크 없는 앱 내부 dry-run·멱등 검증 기록
+- durable 삭제 tombstone, 중단 분석/검증/삭제 안전 복구, Postgres 운영 게이트
 - SQLite/Supabase Postgres 전환, Alembic 마이그레이션, Cloud Run 컨테이너 배포
 
 ## 분석 파이프라인
@@ -38,7 +41,8 @@
        ├─ StorageBackend ────── LocalStorage / S3 호환 비공개 버킷
        └─ 순수 Python 분석 서비스
             ├─ OcrProvider: mock | clova | 추가 Provider
-            └─ LlmProvider: mock | hyperclova | 추가 Provider
+            ├─ LlmProvider: mock | hyperclova | 추가 Provider
+            └─ ErpPostingAdapter: disabled | dry_run | 승인된 추가 Provider
 ```
 
 ## 로컬 실행
@@ -62,13 +66,17 @@ python run.py
 OCR_PROVIDER=clova
 CLOVA_OCR_INVOKE_URL=https://your-domain.apigw.ntruss.com/.../infer
 CLOVA_OCR_SECRET=your-ocr-secret
+CLOVA_OCR_ALLOWED_HOSTS=your-domain.apigw.ntruss.com
 
 LLM_PROVIDER=hyperclova
 LLM_MODEL=HCX-DASH-002
 CLOVA_STUDIO_API_KEY=your-studio-key
+LLM_ALLOWED_HOSTS=clovastudio.stream.ntruss.com
 ```
 
 LLM 호출이 실패하면 텍스트는 Mock 구조화기로 되돌아갑니다. 이미지/PDF는 OCR Provider가 없거나 실패하면 안전한 failed Job으로 남습니다. 새 구현은 `register_ocr_provider()` 또는 `register_llm_provider()`에 factory를 등록하고 환경변수의 Provider 이름을 바꾸는 방식으로 추가합니다. 확장 계약과 예시는 [`docs/PROVIDER_GUIDE.md`](docs/PROVIDER_GUIDE.md)에 정리했습니다.
+
+승인·dry-run 흐름을 로컬에서 확인할 때만 `INTEGRATION_PROVIDER=dry_run`을 명시합니다. 기본값 `disabled`에서는 승인 후에도 외부 전송이 차단됩니다.
 
 최초 관리자는 마이그레이션 후 생성합니다.
 
@@ -77,13 +85,15 @@ python scripts/create_admin.py admin@example.com
 # 비밀번호는 getpass 프롬프트에서 입력합니다.
 ```
 
+관리자와 업무 승인자는 기본적으로 분리됩니다. 관리자로 로그인해 사용자 관리 화면에서 별도의 활성 사용자에게 승인자 권한을 부여합니다.
+
 ## 테스트
 
 ```bash
 pytest -q
 ```
 
-테스트는 SQLite in-memory DB와 임시 LocalStorage, fake HTTP client를 사용하며 Postgres, S3, CLOVA OCR 또는 HyperCLOVA X 네트워크를 호출하지 않습니다. Provider 요청 구조·교체·fallback과 추천·검증·전표·Excel 회귀 테스트, 인증·사용자 격리·사용량 제한·삭제 테스트를 함께 실행합니다.
+기본 테스트는 SQLite in-memory DB와 임시 LocalStorage, fake HTTP client를 사용하고 외부 socket 연결을 차단합니다. CI에서는 별도 Postgres service로 Alembic upgrade/downgrade, FK, row lock, append-only trigger도 확인합니다. Provider 요청 구조·교체·fallback과 추천·검증·전표·Excel 회귀 테스트, 인증·사용자 격리·사용량 제한·안전 삭제·승인/모의 검증 테스트를 함께 실행합니다.
 
 ## 샘플 결과
 
@@ -104,8 +114,11 @@ pytest -q
 - Storage key는 서버가 생성하고 공개 URL이나 presigned URL을 발급하지 않습니다.
 - 비밀번호는 bcrypt 해시만 저장하고, 운영 세션 쿠키는 `APP_ENV=prod`에서 Secure가 됩니다.
 - 애플리케이션 로그에 영수증 원문이나 추출 결과 원문을 기록하지 않습니다.
-- 기본 일일 한도는 20건입니다. `.txt`는 1MB, 이미지/PDF는 10MB 제한이며 환경변수로 조정합니다.
+- 기본 일일 한도는 20건(KST 자정 초기화)입니다. `.txt`는 1MB, 이미지/PDF는 10MB, 전체 요청은 12MB 제한이며 환경변수로 조정합니다.
 - 외부 Provider 모드에서는 문서 또는 OCR 텍스트가 해당 서비스로 전송됩니다. 승인된 테스트 문서만 사용하고 개인정보·비용·보존 정책을 사전에 확인합니다.
+- 승인 대상은 전표·검증·누락·fallback·Provider·원본 digest·검증 목적지를 SHA-256으로 함께 고정하고 요청자는 자신의 전표를 승인할 수 없습니다.
+- ERP/RPA 전송은 기본적으로 비활성화되어 있으며, 현재 구현된 `dry_run`은 외부 네트워크를 사용하지 않습니다.
+- 승인 이력이 생긴 Job은 삭제할 수 없고, 일반 삭제는 재시도 가능한 tombstone을 먼저 기록합니다. 중단 작업은 관리자 화면 또는 `python scripts/reconcile_stale.py`로 안전 상태에 수렴시킵니다.
 
 ## 배포
 
@@ -125,6 +138,9 @@ docker run --rm -p 8080:8080 -v receipt-beta-data:/app/data -e PORT=8080 -e DATA
 | Phase 0 | 완료 | Mock 기반 로컬 분석 파이프라인 |
 | Phase 1 | 완료 | 인증, DB, Storage, Dashboard, 관리자, 제한, Cloud Run 준비 |
 | Phase 2 | 구현 | 교체형 OCR/LLM, CLOVA OCR, `HCX-DASH-002`, 이미지·PDF, Mock fallback |
-| Phase 3 | 미구현 | 승인, ERP/SAP, RPA 연동 |
+| Phase 3 | 기반 구현 | 불변 전표 Revision, 승인/반려, 승인자 분리, 감사 이벤트 |
+| Phase 4 | dry-run 구현 | 교체형 ERP/RPA 어댑터, 멱등 전송, reconciliation 경계 |
+
+Phase 3–4의 상세 범위는 [`docs/IMPLEMENTATION_TICKETS_PHASE3_4.md`](docs/IMPLEMENTATION_TICKETS_PHASE3_4.md), 실제 어댑터 확장 계약은 [`docs/INTEGRATION_GUIDE.md`](docs/INTEGRATION_GUIDE.md)에 있습니다. 실제 ERP/SAP/RPA 자격증명과 운영 네트워크 연결은 별도 보안 승인 전까지 포함하지 않습니다.
 
 이 프로젝트는 RPA 개발 경험을 AI Automation/AX 엔지니어링으로 확장하는 포트폴리오입니다. 규칙 기반 AI 대체재의 한계를 숨기지 않으면서도, 분석 로직뿐 아니라 인증·데이터 격리·마이그레이션·Storage·테스트·배포·비용 통제까지 하나의 운영 가능한 흐름으로 설계한 데 의미가 있습니다.
