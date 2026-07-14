@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
     integration_provider: Literal["disabled", "dry_run"] = "disabled"
     database_url: str = "sqlite:///./app.db"
+    db_pool_size: int = Field(default=5, ge=1, le=20)
+    db_max_overflow: int = Field(default=5, ge=0, le=20)
+    db_pool_timeout_seconds: int = Field(default=10, ge=1, le=60)
+    db_pool_recycle_seconds: int = Field(default=300, ge=30, le=3_600)
     secret_key: str = "REDACTED_LEGACY_SESSION_KEY"
     invite_code: str = "REDACTED_LEGACY_INVITE_CODE"
     session_max_age_seconds: int = Field(default=28_800, ge=300, le=604_800)
@@ -35,6 +39,9 @@ class Settings(BaseSettings):
     s3_bucket: str | None = None
     s3_access_key_id: str | None = None
     s3_secret_access_key: str | None = None
+    s3_connect_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
+    s3_read_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    s3_retry_max_attempts: int = Field(default=3, ge=1, le=5)
     job_daily_limit: int = Field(default=20, ge=1, le=1_000)
     business_timezone: str = "Asia/Seoul"
     max_upload_bytes: int = Field(default=1_000_000, ge=1_024, le=10_000_000)
