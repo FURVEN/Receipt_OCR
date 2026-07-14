@@ -3,7 +3,7 @@ from pathlib import Path
 
 from sqlmodel import Session, select
 
-from app.db_models import AnalysisJob, AuditEvent
+from app.db_models import AnalysisJob, AuditEvent, UsageEvent
 from app.main import app, get_document_extractor_backend, settings
 from app.models import ExtractedDocument
 from app.services.document_extractor import ExtractionRequest
@@ -32,23 +32,57 @@ def test_daily_usage_resets_at_korean_midnight(user_client, test_engine, monkeyp
     monkeypatch.setattr(job_service, "datetime", FixedDateTime)
     with Session(test_engine) as session:
         session.add(
-            AnalysisJob(
+            UsageEvent(
                 user_id=1,
-                raw_text="before",
-                result_json="{}",
+                job_id=1001,
+                source_type="text",
                 created_at=datetime(2026, 7, 14, 14, 59, tzinfo=timezone.utc),
             )
         )
         session.add(
-            AnalysisJob(
+            UsageEvent(
                 user_id=1,
-                raw_text="after",
-                result_json="{}",
+                job_id=1002,
+                source_type="image",
                 created_at=datetime(2026, 7, 14, 15, 1, tzinfo=timezone.utc),
             )
         )
         session.commit()
         assert count_jobs_today(session, 1, "Asia/Seoul") == 1
+
+
+def test_delete_does_not_restore_daily_quota_or_reuse_job_id(
+    user_client,
+    samples,
+    test_engine,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "job_daily_limit", 2)
+    first = user_client.post(
+        "/jobs",
+        data={"raw_text": samples[0]["raw_text"]},
+        follow_redirects=False,
+    )
+    assert first.status_code == 303
+    first_job_id = int(first.headers["location"].rsplit("/", 1)[-1])
+
+    assert user_client.post(f"/jobs/{first_job_id}/delete", follow_redirects=False).status_code == 303
+
+    second = user_client.post(
+        "/jobs",
+        data={"raw_text": samples[0]["raw_text"]},
+        follow_redirects=False,
+    )
+    assert second.status_code == 303
+    second_job_id = int(second.headers["location"].rsplit("/", 1)[-1])
+    assert second_job_id > first_job_id
+
+    limited = user_client.post("/jobs", data={"raw_text": samples[0]["raw_text"]})
+    assert limited.status_code == 400
+    with Session(test_engine) as session:
+        events = list(session.exec(select(UsageEvent).order_by(UsageEvent.id)).all())
+        assert [event.job_id for event in events] == [first_job_id, second_job_id]
+        assert count_jobs_today(session, 1, "Asia/Seoul") == 2
 
 
 def test_delete_removes_database_and_storage(user_client, samples, test_engine):
