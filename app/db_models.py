@@ -6,7 +6,7 @@ from sqlmodel import Field, SQLModel
 
 
 JobStatus = Literal["pending", "processing", "completed", "failed"]
-SourceType = Literal["text", "file"]
+SourceType = Literal["text", "file", "image", "pdf"]
 
 
 def utc_now() -> datetime:
@@ -31,5 +31,6 @@ class AnalysisJob(SQLModel, table=True):
     raw_text: str = Field(sa_column=Column(Text, nullable=False))
     result_json: str = Field(default="", sa_column=Column(Text, nullable=False))
     error_message: str | None = None
+    source_object_key: str | None = None
     excel_object_key: str | None = None
     created_at: datetime = Field(default_factory=utc_now, index=True)

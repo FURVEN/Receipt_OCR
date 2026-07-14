@@ -12,7 +12,10 @@
   <label>OCR 텍스트
     <textarea name="raw_text" rows="14" placeholder="영수증 OCR 텍스트를 붙여 넣으세요">{{ raw_text }}</textarea>
   </label>
-  <label>.txt 파일 (선택)<input type="file" name="file" accept=".txt,text/plain"></label>
+  <label>문서 파일 (선택)
+    <input type="file" name="file" accept=".txt,.png,.jpg,.jpeg,.webp,.pdf,text/plain,image/png,image/jpeg,image/webp,application/pdf">
+  </label>
+  <p class="muted">텍스트와 .txt는 Mock 모드에서도 동작합니다. 이미지·PDF 분석에는 OpenAI 모드와 API 키가 필요합니다.</p>
   <button type="submit">분석 실행</button>
 </form>
 {% endblock %}

@@ -2,12 +2,13 @@
 
 영수증·전자세금계산서의 OCR 텍스트를 구조화하고 계정과목 추천, 금액 검증, 전표 초안, Excel 마감 파일까지 만드는 **초대 기반 Private Beta** 서비스입니다.
 
-현재 버전은 실제 OCR·LLM 대신 정규식 `MockExtractor`를 사용합니다. 실제 회계·세무 검증 또는 ERP 기표 시스템이 아니며, 소수 사용자가 전체 자동화 흐름과 운영 구조를 검증하는 베타입니다.
+기본 설정은 API 키 없이 정규식 `MockExtractor`를 사용합니다. 선택적으로 OpenAI `gpt-5.6-sol`을 켜면 텍스트뿐 아니라 영수증 이미지와 PDF에서도 구조화된 필드를 추출할 수 있습니다. 어느 모드도 실제 회계·세무 검증 또는 ERP 기표 시스템이 아니며, 소수 사용자가 자동화 흐름과 운영 구조를 검증하는 Private Beta입니다.
 
 ## 주요 기능
 
 - 초대코드 가입, bcrypt 비밀번호 해시, 서명된 세션 쿠키 로그인
 - 텍스트 입력 또는 UTF-8/CP949 `.txt` 업로드를 통한 동기 분석
+- OpenAI Responses API + Structured Outputs 기반 PNG/JPEG/WebP/PDF 추출(명시적 opt-in)
 - 추출 → 계정과목 추천 → 금액 검증 → 3라인 전표 초안 → Excel 변환
 - 사용자별 Dashboard·상세·다운로드·삭제와 타인 리소스 404 격리
 - 비공개 Local/S3 호환 Storage, Excel 최초 생성 후 캐시
@@ -17,10 +18,10 @@
 ## 분석 파이프라인
 
 ```text
-OCR 텍스트/.txt
+텍스트/.txt 또는 이미지/PDF
     │
     ▼
-MockExtractor ──▶ AccountRecommender ──▶ AmountValidator
+MockExtractor / OpenAIExtractor ──▶ AccountRecommender ──▶ AmountValidator
                                                 │
                                                 ▼
                                   VoucherGenerator ──▶ ExcelExporter
@@ -33,7 +34,9 @@ MockExtractor ──▶ AccountRecommender ──▶ AmountValidator
   └─ FastAPI + Jinja2 (Cloud Run)
        ├─ SQLModel + Alembic ── SQLite / Supabase Postgres
        ├─ StorageBackend ────── LocalStorage / S3 호환 비공개 버킷
-       └─ 순수 Python 분석 서비스 (외부 네트워크 호출 없음)
+       └─ 순수 Python 분석 서비스
+            ├─ 기본: MockExtractor (외부 호출 없음)
+            └─ 선택: OpenAI Responses API (`gpt-5.6-sol`)
 ```
 
 ## 로컬 실행
@@ -51,6 +54,16 @@ python run.py
 
 브라우저에서 `http://127.0.0.1:8000`에 접속합니다. `.env`가 없어도 SQLite(`app.db`)와 LocalStorage(`storage/`)로 실행됩니다. 기본 초대코드는 개발용 `REDACTED_LEGACY_INVITE_CODE`이며 운영에서는 반드시 변경해야 합니다.
 
+이미지/PDF 분석을 켜려면 `.env.example`을 `.env`로 복사한 뒤 다음 값만 별도로 설정합니다. 키가 없거나 모드가 `mock`이면 OpenAI 네트워크 호출은 발생하지 않습니다.
+
+```dotenv
+EXTRACTOR_MODE=openai
+OPENAI_API_KEY=your-secret-key
+OPENAI_MODEL=gpt-5.6-sol
+```
+
+OpenAI 모드에서도 텍스트 요청이 API 오류를 만나면 Mock 추출기로 되돌아갑니다. 이미지/PDF는 Mock으로 처리할 수 없으므로 안전한 failed Job으로 남습니다.
+
 최초 관리자는 마이그레이션 후 생성합니다.
 
 ```bash
@@ -63,7 +76,7 @@ python scripts/create_admin.py admin@example.com change-this-password
 pytest -q
 ```
 
-테스트는 SQLite in-memory DB와 임시 LocalStorage를 사용하며 Postgres, S3, OCR 또는 LLM 네트워크를 호출하지 않습니다. 추출·추천·검증·전표·Excel 회귀 테스트와 인증·사용자 격리·사용량 제한·삭제 테스트를 함께 실행합니다.
+테스트는 SQLite in-memory DB와 임시 LocalStorage, fake OpenAI client를 사용하며 Postgres, S3 또는 OpenAI 네트워크를 호출하지 않습니다. 추출 요청 구조·fallback과 추천·검증·전표·Excel 회귀 테스트, 인증·사용자 격리·사용량 제한·삭제 테스트를 함께 실행합니다.
 
 ## 샘플 결과
 
@@ -84,7 +97,8 @@ pytest -q
 - Storage key는 서버가 생성하고 공개 URL이나 presigned URL을 발급하지 않습니다.
 - 비밀번호는 bcrypt 해시만 저장하고, 운영 세션 쿠키는 `APP_ENV=prod`에서 Secure가 됩니다.
 - 애플리케이션 로그에 영수증 원문이나 추출 결과 원문을 기록하지 않습니다.
-- 기본 일일 한도는 20건, 업로드 제한은 1MB이며 환경변수로 조정합니다.
+- 기본 일일 한도는 20건입니다. `.txt`는 1MB, 이미지/PDF는 10MB 제한이며 환경변수로 조정합니다.
+- OpenAI 모드에서는 문서 내용이 OpenAI API로 전송됩니다. 승인된 테스트 문서만 사용하고 개인정보·비용·보존 정책을 사전에 확인합니다.
 
 ## 배포
 
@@ -101,7 +115,7 @@ docker run --rm -p 8080:8080 -e PORT=8080 receipt-beta
 |---|---|---|
 | Phase 0 | 완료 | Mock 기반 로컬 분석 파이프라인 |
 | Phase 1 | 완료 | 인증, DB, Storage, Dashboard, 관리자, 제한, Cloud Run 준비 |
-| Phase 2 | 미구현 | 실제 OCR/LLM, 이미지·PDF |
+| Phase 2 | 구현 | OpenAI `gpt-5.6-sol`, Structured Outputs, 이미지·PDF, Mock fallback |
 | Phase 3 | 미구현 | 승인, ERP/SAP, RPA 연동 |
 
 이 프로젝트는 RPA 개발 경험을 AI Automation/AX 엔지니어링으로 확장하는 포트폴리오입니다. 규칙 기반 AI 대체재의 한계를 숨기지 않으면서도, 분석 로직뿐 아니라 인증·데이터 격리·마이그레이션·Storage·테스트·배포·비용 통제까지 하나의 운영 가능한 흐름으로 설계한 데 의미가 있습니다.
