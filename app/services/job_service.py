@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import or_
 from sqlmodel import Session, col, func, select
 
-from app.db_models import AnalysisJob, ApprovalRequest, AuditEvent, User, VoucherRevision
+from app.db_models import AnalysisJob, ApprovalRequest, AuditEvent, UsageEvent, User, VoucherRevision
 from app.services.analyzer import analyze_extracted
 from app.services.document_extractor import (
     DocumentExtractor,
@@ -93,6 +93,15 @@ def reserve_document_job(
         source_digest=hashlib.sha256(evidence).hexdigest(),
     )
     session.add(job)
+    session.flush()
+    session.add(
+        UsageEvent(
+            user_id=user_id,
+            job_id=int(job.id),
+            source_type=source_type,
+            created_at=started_at,
+        )
+    )
     session.commit()
     logger.info("job_reserved", extra={"job_id": job.id, "source_type": source_type})
     return job
@@ -314,9 +323,9 @@ def count_jobs_today(
     local_now = datetime.now(local_tz)
     local_start = datetime(local_now.year, local_now.month, local_now.day, tzinfo=local_tz)
     start = local_start.astimezone(timezone.utc)
-    statement = select(func.count()).select_from(AnalysisJob).where(
-        AnalysisJob.user_id == user_id,
-        AnalysisJob.created_at >= start,
+    statement = select(func.count()).select_from(UsageEvent).where(
+        UsageEvent.user_id == user_id,
+        UsageEvent.created_at >= start,
     )
     return int(session.exec(statement).one())
 

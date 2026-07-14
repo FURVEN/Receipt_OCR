@@ -8,7 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlmodel import Session, create_engine, select
 
-from app.db_models import AnalysisJob, AuditEvent, User, VoucherRevision
+from app.db_models import AnalysisJob, AuditEvent, UsageEvent, User, VoucherRevision
 
 
 POSTGRES_URL = os.getenv("TEST_POSTGRES_URL")
@@ -53,8 +53,14 @@ def test_postgres_enforces_foreign_keys_and_append_only_triggers(postgres_engine
             created_by_id=int(user.id),
         )
         audit = AuditEvent(action="test.created", subject_type="test", subject_id=1)
+        usage = UsageEvent(
+            user_id=int(user.id),
+            job_id=int(job.id),
+            source_type="text",
+        )
         session.add(revision)
         session.add(audit)
+        session.add(usage)
         session.commit()
 
         with pytest.raises(DBAPIError):
@@ -70,10 +76,53 @@ def test_postgres_enforces_foreign_keys_and_append_only_triggers(postgres_engine
             session.commit()
         session.rollback()
 
+        with pytest.raises(DBAPIError):
+            session.execute(
+                text("UPDATE usageevent SET source_type = :source_type WHERE id = :id"),
+                {"source_type": "pdf", "id": usage.id},
+            )
+            session.commit()
+        session.rollback()
+
+        with pytest.raises(DBAPIError):
+            session.execute(text("DELETE FROM usageevent WHERE id = :id"), {"id": usage.id})
+            session.commit()
+        session.rollback()
+
+        duplicate = UsageEvent(
+            user_id=int(user.id),
+            job_id=int(job.id),
+            source_type="text",
+        )
+        session.add(duplicate)
+        with pytest.raises(IntegrityError):
+            session.commit()
+        session.rollback()
+
         session.delete(job)
         with pytest.raises(IntegrityError):
             session.commit()
         session.rollback()
+
+        unprotected_job = AnalysisJob(
+            user_id=int(user.id),
+            raw_text="deletable evidence",
+            result_json="{}",
+        )
+        session.add(unprotected_job)
+        session.commit()
+        retained_usage = UsageEvent(
+            user_id=int(user.id),
+            job_id=int(unprotected_job.id),
+            source_type="text",
+        )
+        session.add(retained_usage)
+        session.commit()
+        retained_usage_id = int(retained_usage.id)
+
+        session.delete(unprotected_job)
+        session.commit()
+        assert session.get(UsageEvent, retained_usage_id) is not None
 
 
 def test_postgres_for_update_lock_is_effective(postgres_engine):
