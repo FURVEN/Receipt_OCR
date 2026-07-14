@@ -51,7 +51,7 @@
 - [x] 정적 UX/접근성 감사: 승인 검토 동선, 반복 동작 accessible name, 모바일 overflow, 제출 중복 방지 반영
 - [x] SQLite 전체 회귀·compileall·diff check 및 CI Postgres/컨테이너 gate 구성
 - [x] 실제 브라우저 360/1440 회귀: 가입→분석→승인 요청→권한 부여→승인→dry-run 완주, 본문 overflow·표 내부 스크롤·44px 확인 라벨·콘솔 오류 0건 확인
-- [ ] 로컬 Docker 스모크 — Docker Desktop daemon 미실행으로 미확인, GitHub Actions container build gate로 대체
+- [x] 로컬 Docker Desktop daemon은 미실행이었으나 PR #5 GitHub Actions container gate에서 실제 image build·migration·`/health`·`/ready` 통과
 
 ## 2026-07-15 Phase 5 변경 기록
 
@@ -70,4 +70,4 @@
 - [x] 런타임 이미지는 app/alembic/scripts/samples allowlist만 복사하고 비루트 `/app/data` 쓰기와 개발 대화·지침 파일 미포함을 CI에서 검증
 - [x] GitHub Actions, Python base image, Postgres CI image를 검증한 commit/digest로 고정
 - [x] 실제 Provider와 동일한 preflight 설정·숫자 Secret 버전, 전용 서비스 계정, 동일 image digest, no-traffic candidate 확인 후 traffic 전환 절차 문서화
-- [ ] 로컬 Docker runtime smoke — Docker daemon 가용 여부 확인 후 실행, 불가하면 GitHub Actions runtime gate 결과로 대체
+- [x] 로컬 Docker Desktop daemon은 미실행이었으나 PR #5 GitHub Actions container gate에서 최소 image·비루트 data 쓰기·migration·preflight·runtime smoke 통과
