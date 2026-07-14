@@ -5,6 +5,7 @@
   <h1>Private Beta 가입</h1>
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
   <form method="post" action="/signup">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>이메일<input type="email" name="email" value="{{ email or '' }}" required></label>
     <label>비밀번호 (8자 이상)<input type="password" name="password" minlength="8" required></label>
     <label>초대코드<input type="password" name="invite_code" required></label>

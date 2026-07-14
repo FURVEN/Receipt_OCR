@@ -10,12 +10,14 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, func, select
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.auth import get_current_user, hash_password, require_admin, require_user, verify_password
 from app.config import Settings, get_settings
 from app.db import get_session
 from app.db_models import AnalysisJob, User
 from app.models import VoucherAnalysisResult
+from app.security import get_csrf_token, require_csrf
 from app.services.excel_exporter import ExcelExporter
 from app.services.job_service import count_jobs_today, create_document_job, delete_job, get_job_for_user, list_jobs
 from app.services.document_extractor import (
@@ -24,6 +26,7 @@ from app.services.document_extractor import (
     get_document_extractor,
 )
 from app.storage import StorageBackend, get_storage
+from app.upload_validation import has_valid_document_signature
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -39,12 +42,20 @@ DOCUMENT_MEDIA_TYPES = {
 }
 
 settings = get_settings()
-app = FastAPI(title="AI Receipt-to-Voucher Automation")
+app = FastAPI(
+    title="AI Receipt-to-Voucher Automation",
+    docs_url=None if settings.app_env == "prod" else "/docs",
+    redoc_url=None if settings.app_env == "prod" else "/redoc",
+    openapi_url=None if settings.app_env == "prod" else "/openapi.json",
+)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts_list)
 app.add_middleware(
     SessionMiddleware,
     secret_key=settings.secret_key,
+    session_cookie="receipt_session",
     https_only=settings.app_env == "prod",
     same_site="lax",
+    max_age=settings.session_max_age_seconds,
 )
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "app" / "static")), name="static")
 templates = Jinja2Templates(directory=str(BASE_DIR / "app" / "templates"))
@@ -61,7 +72,32 @@ def get_document_extractor_backend() -> DocumentExtractor:
 
 
 def _context(request: Request, user: User | None = None, **values: object) -> dict[str, object]:
-    return {"request": request, "current_user": user, **values}
+    return {
+        "request": request,
+        "current_user": user,
+        "csrf_token": get_csrf_token(request),
+        "ocr_provider": settings.ocr_provider,
+        "llm_provider": settings.llm_provider,
+        **values,
+    }
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; "
+        "img-src 'self' data:; style-src 'self'"
+    )
+    if request.url.path not in {"/health", "/ready"} and not request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store"
+    if settings.app_env == "prod":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return response
 
 
 def _sample_text(sample_id: str | None) -> str:
@@ -125,6 +161,7 @@ def signup(
     email: str = Form(...),
     password: str = Form(...),
     invite_code: str = Form(...),
+    _csrf: None = Depends(require_csrf),
     session: Session = Depends(get_session),
 ):
     email = email.strip().lower()
@@ -160,6 +197,7 @@ def signup(
             status_code=400,
         )
     session.refresh(user)
+    request.session.clear()
     request.session["user_id"] = user.id
     return RedirectResponse("/dashboard", status_code=303)
 
@@ -176,6 +214,7 @@ def login(
     request: Request,
     email: str = Form(...),
     password: str = Form(...),
+    _csrf: None = Depends(require_csrf),
     session: Session = Depends(get_session),
 ):
     email = email.strip().lower()
@@ -193,12 +232,13 @@ def login(
             context=_context(request, error="이메일 또는 비밀번호가 올바르지 않습니다", email=email),
             status_code=400,
         )
+    request.session.clear()
     request.session["user_id"] = user.id
     return RedirectResponse("/dashboard", status_code=303)
 
 
 @app.post("/logout")
-def logout(request: Request):
+def logout(request: Request, _csrf: None = Depends(require_csrf)):
     request.session.clear()
     return RedirectResponse("/login", status_code=303)
 
@@ -249,6 +289,7 @@ async def create_job_route(
     session: Session = Depends(get_session),
     storage: StorageBackend = Depends(get_storage_backend),
     extractor: DocumentExtractor = Depends(get_document_extractor_backend),
+    _csrf: None = Depends(require_csrf),
 ):
     if count_jobs_today(session, int(user.id)) >= settings.job_daily_limit:
         message = f"일일 분석 한도({settings.job_daily_limit}건)를 초과했습니다. 내일 다시 시도해 주세요."
@@ -276,6 +317,8 @@ async def create_job_route(
         source_bytes = await file.read(size_limit + 1)
         if len(source_bytes) > size_limit:
             return _render_job_form(request, user, session, raw_text=raw_text, error="업로드 파일 크기 제한을 초과했습니다", status_code=400)
+        if not has_valid_document_signature(source_extension, source_bytes):
+            return _render_job_form(request, user, session, raw_text=raw_text, error="파일 내용이 확장자와 일치하지 않습니다", status_code=400)
         if source_extension == ".txt":
             decoded = None
             for encoding in ("utf-8", "cp949"):
@@ -296,6 +339,8 @@ async def create_job_route(
                 media_type=media_type,
                 filename=original_filename,
             )
+    elif len(raw_text.encode("utf-8")) > settings.max_upload_bytes:
+        return _render_job_form(request, user, session, raw_text="", error="입력 텍스트 크기 제한을 초과했습니다", status_code=400)
 
     try:
         job = create_document_job(
@@ -392,6 +437,7 @@ def delete_job_route(
     user: User = Depends(require_user),
     session: Session = Depends(get_session),
     storage: StorageBackend = Depends(get_storage_backend),
+    _csrf: None = Depends(require_csrf),
 ):
     job = get_job_for_user(session, job_id, user)
     if job is None:
@@ -425,6 +471,7 @@ def toggle_user(
     user_id: int,
     admin: User = Depends(require_admin),
     session: Session = Depends(get_session),
+    _csrf: None = Depends(require_csrf),
 ):
     if user_id == admin.id:
         raise HTTPException(status_code=400, detail="자기 자신은 비활성화할 수 없습니다")

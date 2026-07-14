@@ -1,6 +1,7 @@
 from datetime import datetime
 from io import BytesIO
 from pathlib import Path
+import re
 
 from openpyxl import Workbook
 from openpyxl.styles import Font
@@ -12,6 +13,14 @@ HEADERS = [
     "문서유형", "거래일자", "거래처", "품목", "공급가액", "부가세", "합계금액",
     "추천 계정과목", "추천 사유", "검증결과", "메모",
 ]
+ILLEGAL_EXCEL_CHARACTERS = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F]")
+
+
+def safe_excel_text(value: str) -> str:
+    cleaned = ILLEGAL_EXCEL_CHARACTERS.sub("", value)
+    if cleaned.lstrip().startswith(("=", "+", "-", "@")):
+        return f"'{cleaned}"
+    return cleaned
 
 
 class ExcelExporter:
@@ -25,17 +34,17 @@ class ExcelExporter:
 
         status_labels = {"valid": "정상", "mismatch": "불일치", "unverifiable": "검증불가"}
         sheet.append([
-            result.voucher.evidence_type,
-            result.extracted.transaction_date or "",
-            result.extracted.vendor_name or "",
-            result.extracted.item_name or "",
+            safe_excel_text(result.voucher.evidence_type),
+            safe_excel_text(result.extracted.transaction_date or ""),
+            safe_excel_text(result.extracted.vendor_name or ""),
+            safe_excel_text(result.extracted.item_name or ""),
             result.extracted.supply_amount if result.extracted.supply_amount is not None else "",
             result.extracted.vat_amount if result.extracted.vat_amount is not None else "",
             result.extracted.total_amount if result.extracted.total_amount is not None else "",
-            result.recommendation.account_title,
-            result.recommendation.reason,
-            status_labels[result.validation.status],
-            result.voucher.memo,
+            safe_excel_text(result.recommendation.account_title),
+            safe_excel_text(result.recommendation.reason),
+            safe_excel_text(status_labels[result.validation.status]),
+            safe_excel_text(result.voucher.memo),
         ])
         for column in range(5, 8):
             sheet.cell(row=2, column=column).number_format = "#,##0"

@@ -1,4 +1,5 @@
 import json
+import re
 from collections.abc import Generator
 from pathlib import Path
 
@@ -13,6 +14,25 @@ from app.db_models import User
 from app.main import app
 from app.services.document_extractor import MockLlmProvider, ProviderDocumentExtractor, UnavailableOcrProvider
 from app.storage import LocalStorage
+
+
+CSRF_PATTERN = re.compile(r'name="csrf_token" value="([^"]+)"')
+
+
+class CsrfTestClient(TestClient):
+    def csrf_token(self) -> str:
+        response = super().get("/", follow_redirects=True)
+        match = CSRF_PATTERN.search(response.text)
+        if match is None:
+            raise AssertionError("CSRF token was not rendered")
+        return match.group(1)
+
+    def post(self, url, *, data=None, auto_csrf: bool = True, **kwargs):
+        if auto_csrf:
+            form_data = dict(data or {})
+            form_data.setdefault("csrf_token", self.csrf_token())
+            data = form_data
+        return super().post(url, data=data, **kwargs)
 
 
 @pytest.fixture(scope="session")
@@ -52,7 +72,7 @@ def client(test_engine, tmp_path) -> Generator[TestClient, None, None]:
     original_extractor = app.state.document_extractor
     app.state.storage = LocalStorage(tmp_path / "storage")
     app.state.document_extractor = ProviderDocumentExtractor(UnavailableOcrProvider(), MockLlmProvider())
-    with TestClient(app) as test_client:
+    with CsrfTestClient(app) as test_client:
         yield test_client
     app.state.storage = original_storage
     app.state.document_extractor = original_extractor
@@ -93,7 +113,7 @@ def other_client(test_engine, tmp_path):
     app.state.storage = LocalStorage(tmp_path / "storage")
     app.state.document_extractor = ProviderDocumentExtractor(UnavailableOcrProvider(), MockLlmProvider())
     create_user(test_engine, "other@example.com")
-    test_client = TestClient(app)
+    test_client = CsrfTestClient(app)
     response = test_client.post("/login", data={"email": "other@example.com", "password": "password123"})
     assert response.status_code == 200
     yield test_client
