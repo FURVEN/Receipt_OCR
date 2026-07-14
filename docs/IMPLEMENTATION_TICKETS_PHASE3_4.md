@@ -64,9 +64,20 @@
 - 실제 어댑터 도입 시 `get_status(idempotency_key)`로 먼저 조회한 뒤 운영자가 재처리한다.
 - 오래된 `processing`은 자동 재제출하지 않고 `reconciliation_required`로 전환하며, 관리자 점검 또는 `scripts/reconcile_stale.py`로 전역 회수한다.
 
+## 2026-07-15 Private Beta 안정성 보완
+
+- 일반 Job 상세·Excel·삭제는 소유자 전용으로 유지하고, 승인자는 pending 또는 자신이 결정한 요청의 검토 경로만 사용한다. 관리자는 운영 집계·감사·보존 정리 경로로 제한한다.
+- 결정된 Approval은 실제 결정 승인자 외에는 존재하지 않는 것과 같은 404로 처리한다.
+- binary 원본 key에 digest가 없는 기존 Job은 승인과 신뢰 다운로드를 차단하고 재분석하도록 안내한다.
+- 저장 결과 손상, 잘못된 결정값, 검토 의견 제어문자는 안전한 WorkflowError로 차단하고 상태·감사를 변경하지 않는다.
+- 승인함은 id cursor로 페이지당 최대 50건만 조회하고 `reviewed_by_id` 인덱스와 페이지 단위 bulk 조회를 사용한다.
+- UTF-8/CP949 `.txt`는 디코딩된 분석 텍스트가 아니라 Storage에 저장한 원본 bytes digest를 Revision에 결합한다.
+- 정상 반려, 결과 불명 무재전송, 검토 근거 변조, 두 승인자 동시 결정·동시 dispatch를 회귀 테스트로 고정한다.
+- 관리자 bootstrap/승격으로 역할이 바뀌면 system actor 감사 이벤트를 같은 transaction에 남긴다.
+
 ## 현재 완료 범위
 
-- Alembic `0004`: approver, revision, approval, dispatch, audit schema
+- Alembic `0004`: approver, revision, approval, dispatch, audit schema; `0006`: 승인자 이력 조회 인덱스
 - full `ApprovalSnapshot` hash, 원본 digest, DB/ORM append-only 보호
 - 승인 요청/승인/반려 UI 및 CSRF
 - 요청자-승인자-관리자 역할 분리, hash 변경·fallback·금액 불일치·누락 필드 모의 검증 차단
