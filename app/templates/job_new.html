@@ -2,7 +2,7 @@
 {% block title %}새 분석{% endblock %}
 {% block content %}
 <div class="page-header"><div><p class="eyebrow">문서 처리</p><h1>새 영수증 분석</h1><p>텍스트 또는 문서 한 가지를 입력하면 회계 필드와 전표 초안을 생성합니다.</p></div></div>
-<section class="usage-panel panel" aria-label="오늘 사용량"><div><strong>오늘 {{ remaining }}건 남음</strong><span>{{ usage }} / {{ limit }}건 사용</span></div><progress value="{{ usage }}" max="{{ limit }}">{{ usage }} / {{ limit }}</progress></section>
+<section class="usage-panel panel" aria-label="오늘 사용량"><div><strong>오늘 {{ remaining }}건 남음</strong><span>{{ usage }} / {{ limit }}건 사용 · 자정(KST) 초기화</span></div><progress value="{{ usage }}" max="{{ limit }}" aria-label="오늘 분석 사용량" aria-valuetext="{{ limit }}건 중 {{ usage }}건 사용">{{ usage }} / {{ limit }}</progress></section>
 {% if error %}<p class="alert alert-error" id="form-error" role="alert">{{ error }}</p>{% endif %}
 <section class="sample-links panel" aria-label="샘플 텍스트">
   <strong>샘플 불러오기:</strong>
@@ -13,7 +13,7 @@
   <div><label for="raw-text">OCR 텍스트</label><p class="field-help" id="text-help">최대 {{ max_text_mb|round(1) }}MB. 영수증에 적힌 내용을 그대로 붙여 넣으세요.</p><textarea id="raw-text" name="raw_text" rows="12" placeholder="예: 스타벅스 강남점&#10;합계금액: 20,000" aria-describedby="text-help{% if error %} form-error{% endif %}">{{ raw_text }}</textarea></div>
   <div class="or-divider" aria-hidden="true"><span>또는</span></div>
   <div><label for="document-file">문서 파일</label><p class="field-help" id="file-help">TXT는 최대 {{ max_text_mb|round(1) }}MB, PNG·JPEG·PDF는 최대 {{ max_document_mb|round(1) }}MB입니다. 텍스트와 파일을 동시에 제출할 수 없습니다.</p><input id="document-file" type="file" name="file" accept=".txt,.png,.jpg,.jpeg,.pdf,text/plain,image/png,image/jpeg,application/pdf" aria-describedby="file-help{% if error %} form-error{% endif %}"></div>
-  <p class="privacy-note">문서에는 개인정보가 포함될 수 있습니다. 승인된 자료만 업로드하고 분석 후 필요하지 않은 작업은 삭제해 주세요.</p>
+  <p class="privacy-note">문서에는 개인정보가 포함될 수 있습니다. 실제 Provider 사용 시 문서 또는 OCR 텍스트가 설정된 외부 Provider로 전달됩니다. 승인된 자료만 업로드하고 필요하지 않은 작업은 삭제해 주세요. <a href="/privacy">자세한 데이터 취급 안내</a></p>
   <div class="form-actions"><button type="submit" {% if remaining == 0 %}disabled{% endif %}>분석 실행</button><span class="processing-status" role="status" aria-live="polite"></span></div>
 </form>
 {% endblock %}

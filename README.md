@@ -73,7 +73,8 @@ LLM 호출이 실패하면 텍스트는 Mock 구조화기로 되돌아갑니다.
 최초 관리자는 마이그레이션 후 생성합니다.
 
 ```bash
-python scripts/create_admin.py admin@example.com change-this-password
+python scripts/create_admin.py admin@example.com
+# 비밀번호는 getpass 프롬프트에서 입력합니다.
 ```
 
 ## 테스트
@@ -112,7 +113,9 @@ Docker 및 Google Cloud Run 배포, Supabase Postgres와 S3 호환 Storage 준�
 
 ```bash
 docker build -t receipt-beta .
-docker run --rm -p 8080:8080 -e PORT=8080 receipt-beta
+docker volume create receipt-beta-data
+docker run --rm -v receipt-beta-data:/app/data -e DATABASE_URL=sqlite:////app/data/app.db receipt-beta alembic upgrade head
+docker run --rm -p 8080:8080 -v receipt-beta-data:/app/data -e PORT=8080 -e DATABASE_URL=sqlite:////app/data/app.db receipt-beta
 ```
 
 ## 단계별 범위

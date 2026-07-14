@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<section class="panel error-state" role="alert">
+  <p class="eyebrow">요청 안내</p>
+  <h1>{{ title }}</h1>
+  <p>{{ message }}</p>
+  <a class="button" href="{{ action_url }}">{{ action_label }}</a>
+</section>
+{% endblock %}

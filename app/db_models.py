@@ -33,4 +33,11 @@ class AnalysisJob(SQLModel, table=True):
     error_message: str | None = None
     source_object_key: str | None = None
     excel_object_key: str | None = None
+    error_code: str | None = None
+    ocr_provider: str = "mock"
+    llm_provider: str = "mock"
+    fallback_used: bool = False
+    processing_ms: int | None = None
+    processing_started_at: datetime | None = None
+    completed_at: datetime | None = None
     created_at: datetime = Field(default_factory=utc_now, index=True)

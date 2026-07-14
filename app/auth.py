@@ -7,6 +7,7 @@ from app.db_models import User
 
 
 password_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+DUMMY_PASSWORD_HASH = password_context.hash("receipt-beta-dummy-password")
 
 
 def hash_password(password: str) -> str:

@@ -5,7 +5,14 @@ from sqlmodel import Session, select
 from app.db_models import AnalysisJob
 from app.main import app, get_document_extractor_backend, settings
 from app.models import ExtractedDocument
-from app.services.document_extractor import ExtractionRequest
+from app.services.document_extractor import (
+    ExtractionRequest,
+    ExtractionUnavailableError,
+    FallbackLlmProvider,
+    MockLlmProvider,
+    ProviderDocumentExtractor,
+    UnavailableOcrProvider,
+)
 
 
 def test_create_text_job_redirects_to_detail(user_client, samples):
@@ -14,6 +21,63 @@ def test_create_text_job_redirects_to_detail(user_client, samples):
     detail = user_client.get(response.headers["location"])
     assert detail.status_code == 200
     assert "복리후생비" in detail.text
+
+
+def test_processing_job_exists_before_extractor_runs(user_client, samples, test_engine):
+    class InspectingExtractor:
+        def extract(self, request: ExtractionRequest) -> ExtractedDocument:
+            with Session(test_engine) as session:
+                job = session.exec(select(AnalysisJob)).one()
+                assert job.status == "processing"
+                assert job.result_json == ""
+            return ExtractedDocument(
+                document_type="receipt",
+                transaction_date="2026-07-14",
+                vendor_name="예약 확인 상점",
+                item_name="테스트",
+                supply_amount=1000,
+                vat_amount=100,
+                total_amount=1100,
+                payment_method="카드",
+                confidence_score=0.9,
+                missing_fields=[],
+                raw_text=request.raw_text or "",
+            )
+
+    app.dependency_overrides[get_document_extractor_backend] = lambda: InspectingExtractor()
+    response = user_client.post(
+        "/jobs",
+        data={"raw_text": samples[0]["raw_text"]},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    with Session(test_engine) as session:
+        job = session.exec(select(AnalysisJob)).one()
+        assert job.status == "completed"
+        assert job.processing_ms is not None
+
+
+def test_fallback_provenance_is_persisted_and_visible(user_client, samples, test_engine):
+    class UnavailableLlm:
+        def structure(self, raw_text: str) -> ExtractedDocument:
+            raise ExtractionUnavailableError("temporary provider error")
+
+    extractor = ProviderDocumentExtractor(
+        UnavailableOcrProvider(),
+        FallbackLlmProvider(UnavailableLlm(), MockLlmProvider(), primary_name="primary-test"),
+    )
+    app.dependency_overrides[get_document_extractor_backend] = lambda: extractor
+    response = user_client.post(
+        "/jobs",
+        data={"raw_text": samples[0]["raw_text"]},
+        follow_redirects=False,
+    )
+    detail = user_client.get(response.headers["location"])
+    assert "Mock fallback 결과" in detail.text
+    with Session(test_engine) as session:
+        job = session.exec(select(AnalysisJob)).one()
+        assert job.fallback_used is True
+        assert job.llm_provider == "mock"
 
 
 def test_upload_txt_creates_job(user_client, samples, test_engine):
@@ -28,6 +92,19 @@ def test_upload_txt_creates_job(user_client, samples, test_engine):
         job = session.exec(select(AnalysisJob)).one()
         assert job.source_type == "file"
         assert job.original_filename == "receipt.txt"
+
+
+def test_owner_can_download_private_source(user_client, samples):
+    created = user_client.post(
+        "/jobs",
+        files={"file": ("receipt.txt", samples[0]["raw_text"].encode("utf-8"), "text/plain")},
+        follow_redirects=False,
+    )
+    job_id = int(created.headers["location"].rsplit("/", 1)[-1])
+    response = user_client.get(f"/jobs/{job_id}/source")
+    assert response.status_code == 200
+    assert response.content == samples[0]["raw_text"].encode("utf-8")
+    assert f"source_{job_id}.txt" in response.headers["content-disposition"]
 
 
 def test_upload_png_creates_completed_job_with_extractor(user_client, test_engine):
