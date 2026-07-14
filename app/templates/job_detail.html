@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}분석 #{{ job.id }}{% endblock %}
+{% block content %}
+<div class="heading-row"><h1>분석 #{{ job.id }}</h1><a href="/dashboard">목록으로</a></div>
+{% if job.status == 'failed' %}
+<p class="error">처리 실패: {{ job.error_message }}</p>
+<h2>원본 OCR 텍스트</h2><pre>{{ job.raw_text }}</pre>
+{% else %}
+<h2>1. 원본 OCR 텍스트</h2><pre>{{ job.raw_text }}</pre>
+<h2>2. 추출 결과</h2><pre>{{ result.extracted.model_dump_json(indent=2) }}</pre>
+<h2>3. 추천 계정과목</h2>
+<table><tr><th>계정</th><th>사유</th><th>신뢰도</th><th>대안</th></tr><tr><td>{{ result.recommendation.account_title }}</td><td>{{ result.recommendation.reason }}</td><td>{{ result.recommendation.confidence_score }}</td><td>{{ result.recommendation.alternative_accounts|join(', ') or '-' }}</td></tr></table>
+<h2>4. 금액 검증</h2><p><span class="badge {{ result.validation.status }}">{{ result.validation.status }}</span> {{ result.validation.message }}</p>
+<h2>5. 전표 초안</h2>
+<table><thead><tr><th>차대</th><th>계정</th><th>금액</th><th>적요</th></tr></thead><tbody>{% for line in result.voucher.lines %}<tr><td>{{ '차변' if line.line_type == 'debit' else '대변' }}</td><td>{{ line.account_title }}</td><td>{{ '{:,}'.format(line.amount) }}</td><td>{{ line.description }}</td></tr>{% endfor %}</tbody></table>
+<dl><dt>증빙유형</dt><dd>{{ result.voucher.evidence_type }}</dd><dt>메모</dt><dd>{{ result.voucher.memo or '-' }}</dd></dl>
+<h2>6. Excel 마감 파일</h2><a class="button" href="/jobs/{{ job.id }}/excel">Excel 다운로드</a>
+{% endif %}
+<form class="danger-zone" action="/jobs/{{ job.id }}/delete" method="post"><p>삭제하면 원본 파일과 Excel도 즉시 삭제되며 복구할 수 없습니다.</p><button class="danger" type="submit">이 Job 삭제</button></form>
+{% endblock %}

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Receipt Automation{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
+</head>
+<body>
+  <header>
+    <a class="brand" href="/">AI Receipt-to-Voucher</a>
+    {% if current_user %}
+    <nav>
+      <a href="/dashboard">Dashboard</a>
+      <a href="/jobs/new">새 분석</a>
+      {% if current_user.is_admin %}<a href="/admin">관리자</a>{% endif %}
+      <form action="/logout" method="post"><button class="link-button" type="submit">로그아웃</button></form>
+    </nav>
+    {% endif %}
+  </header>
+  <main>
+    <p class="beta-notice">Mock 기반 Private Beta · 실제 회계·세무 검증 시스템이 아닙니다.</p>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>
