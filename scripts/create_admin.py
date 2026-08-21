@@ -26,11 +26,18 @@ def main() -> int:
         existing = session.exec(select(User).where(User.email == email)).first()
         if existing:
             existing.is_admin = True
+            existing.is_approver = False
             existing.is_active = True
             existing.password_hash = hash_password(password)
             session.add(existing)
         else:
-            session.add(User(email=email, password_hash=hash_password(password), is_admin=True))
+            session.add(
+                User(
+                    email=email,
+                    password_hash=hash_password(password),
+                    is_admin=True,
+                )
+            )
         session.commit()
     print(f"Admin ready: {email}")
     return 0

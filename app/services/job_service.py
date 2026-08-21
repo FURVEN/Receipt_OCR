@@ -1,11 +1,13 @@
+import hashlib
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import or_
 from sqlmodel import Session, col, func, select
 
-from app.db_models import AnalysisJob, User
+from app.db_models import AnalysisJob, ApprovalRequest, AuditEvent, User, VoucherRevision
 from app.services.analyzer import analyze_extracted
 from app.services.document_extractor import (
     DocumentExtractor,
@@ -27,6 +29,18 @@ class DailyLimitExceeded(RuntimeError):
 
 class StorageDeleteError(RuntimeError):
     """Raised when a private object could not be deleted safely."""
+
+
+class WorkflowProtectedJobError(RuntimeError):
+    """Raised when an approval snapshot makes a Job part of the audit trail."""
+
+
+class JobDeleteFinalizeError(RuntimeError):
+    """Raised when storage is gone but the durable deletion tombstone remains."""
+
+
+class JobBusyError(RuntimeError):
+    """Raised when an in-flight producer still owns the Job."""
 
 
 def _validate_request(request: ExtractionRequest) -> None:
@@ -51,7 +65,10 @@ def reserve_document_job(
     """Reserve quota and persist a processing Job before storage/provider work."""
     _validate_request(request)
     user = session.exec(
-        select(User).where(User.id == user_id).with_for_update()
+        select(User)
+        .where(User.id == user_id)
+        .execution_options(populate_existing=True)
+        .with_for_update()
     ).one_or_none()
     if user is None or not user.is_active:
         raise ValueError("user is unavailable")
@@ -60,6 +77,9 @@ def reserve_document_job(
         raise DailyLimitExceeded
 
     started_at = datetime.now(timezone.utc)
+    evidence = request.file_data
+    if evidence is None:
+        evidence = (request.raw_text or "").encode("utf-8")
     job = AnalysisJob(
         user_id=user_id,
         status="processing",
@@ -70,10 +90,10 @@ def reserve_document_job(
         ocr_provider=ocr_provider,
         llm_provider=llm_provider,
         processing_started_at=started_at,
+        source_digest=hashlib.sha256(evidence).hexdigest(),
     )
     session.add(job)
     session.commit()
-    session.refresh(job)
     logger.info("job_reserved", extra={"job_id": job.id, "source_type": source_type})
     return job
 
@@ -84,7 +104,17 @@ def fail_document_job(
     *,
     error_code: str,
     message: str,
+    processing_ms: int | None = None,
 ) -> AnalysisJob:
+    session.refresh(job)
+    if job.status != "processing":
+        logger.warning(
+            "late_job_failure_ignored",
+            extra={"job_id": job.id, "current_status": job.status, "error_code": error_code},
+        )
+        return job
+    if processing_ms is not None:
+        job.processing_ms = processing_ms
     job.status = "failed"
     job.error_code = error_code
     job.error_message = message
@@ -103,39 +133,23 @@ def process_document_job(
     extractor: DocumentExtractor,
 ) -> AnalysisJob:
     started = time.perf_counter()
+    ocr_provider = job.ocr_provider
+    llm_provider = job.llm_provider
+    fallback_used = job.fallback_used
+    session.rollback()
     try:
         extract_outcome = getattr(extractor, "extract_outcome", None)
         if callable(extract_outcome):
             outcome: ExtractionOutcome = extract_outcome(request)
             extracted = outcome.document
-            job.ocr_provider = outcome.ocr_provider
-            job.llm_provider = outcome.llm_provider
-            job.fallback_used = outcome.fallback_used
+            ocr_provider = outcome.ocr_provider
+            llm_provider = outcome.llm_provider
+            fallback_used = outcome.fallback_used
         else:
             extracted = extractor.extract(request)
         result = analyze_extracted(extracted)
-        job.status = "completed"
-        job.raw_text = extracted.raw_text
-        job.result_json = result.model_dump_json()
-        job.error_code = None
-        job.error_message = None
-        job.processing_ms = max(0, round((time.perf_counter() - started) * 1000))
-        job.completed_at = datetime.now(timezone.utc)
-        session.add(job)
-        session.commit()
-        session.refresh(job)
-        logger.info(
-            "job_completed",
-            extra={
-                "job_id": job.id,
-                "ocr_provider": job.ocr_provider,
-                "llm_provider": job.llm_provider,
-                "fallback_used": job.fallback_used,
-            },
-        )
-        return job
     except Exception as exc:
-        job.processing_ms = max(0, round((time.perf_counter() - started) * 1000))
+        processing_ms = max(0, round((time.perf_counter() - started) * 1000))
         logger.warning(
             "job_processing_exception",
             extra={"job_id": job.id, "exception_type": type(exc).__name__},
@@ -145,7 +159,58 @@ def process_document_job(
             job,
             error_code="EXTRACTION_FAILED",
             message="문서에서 회계 정보를 추출하지 못했습니다",
+            processing_ms=processing_ms,
         )
+
+    session.refresh(job)
+    if job.status != "processing":
+        logger.warning(
+            "stale_job_completion_ignored",
+            extra={"job_id": job.id, "current_status": job.status},
+        )
+        return job
+    job.ocr_provider = ocr_provider
+    job.llm_provider = llm_provider
+    job.fallback_used = fallback_used
+    job.status = "completed"
+    job.raw_text = extracted.raw_text
+    job.result_json = result.model_dump_json()
+    job.error_code = None
+    job.error_message = None
+    completion_processing_ms = max(0, round((time.perf_counter() - started) * 1000))
+    job.processing_ms = completion_processing_ms
+    job.completed_at = datetime.now(timezone.utc)
+    session.add(job)
+    try:
+        session.commit()
+    except Exception as exc:
+        job_id = int(job.id)
+        session.rollback()
+        logger.error(
+            "job_completion_persist_failed",
+            extra={"job_id": job_id, "exception_type": type(exc).__name__},
+        )
+        persisted_job = session.get(AnalysisJob, job_id)
+        if persisted_job is None:
+            raise
+        return fail_document_job(
+            session,
+            persisted_job,
+            error_code="RESULT_PERSIST_FAILED",
+            message="분석 결과를 안전하게 저장하지 못했습니다",
+            processing_ms=completion_processing_ms,
+        )
+    session.refresh(job)
+    logger.info(
+        "job_completed",
+        extra={
+            "job_id": job.id,
+            "ocr_provider": job.ocr_provider,
+            "llm_provider": job.llm_provider,
+            "fallback_used": job.fallback_used,
+        },
+    )
+    return job
 
 
 def create_job(
@@ -185,8 +250,48 @@ def create_document_job(
 
 def get_job_for_user(session: Session, job_id: int, user: User) -> AnalysisJob | None:
     statement = select(AnalysisJob).where(AnalysisJob.id == job_id)
+    if user.is_approver and not user.is_admin:
+        reviewable_jobs = select(VoucherRevision.job_id).join(
+            ApprovalRequest,
+            ApprovalRequest.revision_id == VoucherRevision.id,
+        ).where(
+            (ApprovalRequest.status == "pending")
+            | (ApprovalRequest.reviewed_by_id == user.id)
+        )
+        statement = statement.where(
+            or_(
+                AnalysisJob.user_id == user.id,
+                AnalysisJob.id.in_(reviewable_jobs),
+            )
+        )
+    elif not user.is_admin:
+        statement = statement.where(AnalysisJob.user_id == user.id)
+    return session.exec(statement).first()
+
+
+def get_job_for_owner_or_admin(
+    session: Session,
+    job_id: int,
+    user: User,
+    *,
+    for_update: bool = False,
+) -> AnalysisJob | None:
+    """Return a Job for destructive actions without inheriting reviewer access."""
+    if for_update:
+        locked_user = session.exec(
+            select(User)
+            .where(User.id == user.id)
+            .execution_options(populate_existing=True)
+            .with_for_update()
+        ).one_or_none()
+        if locked_user is None or not locked_user.is_active:
+            return None
+        user = locked_user
+    statement = select(AnalysisJob).where(AnalysisJob.id == job_id)
     if not user.is_admin:
         statement = statement.where(AnalysisJob.user_id == user.id)
+    if for_update:
+        statement = statement.execution_options(populate_existing=True).with_for_update()
     return session.exec(statement).first()
 
 
@@ -216,12 +321,95 @@ def count_jobs_today(
     return int(session.exec(statement).one())
 
 
-def delete_job(session: Session, storage: StorageBackend, job: AnalysisJob) -> None:
+def recover_stale_jobs(
+    session: Session,
+    user_id: int | None,
+    stale_minutes: int,
+) -> int:
+    """Fail abandoned processing jobs without retrying provider work."""
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=stale_minutes)
+    statement = select(AnalysisJob).where(
+        AnalysisJob.status == "processing",
+        AnalysisJob.processing_started_at < cutoff,
+    )
+    if user_id is not None:
+        statement = statement.where(AnalysisJob.user_id == user_id)
+    jobs = list(session.exec(statement.with_for_update()).all())
+    for job in jobs:
+        job.status = "failed"
+        job.error_code = "PROCESS_INTERRUPTED"
+        job.error_message = "처리가 중단되어 안전하게 종료했습니다. 새 분석으로 다시 시도해 주세요"
+        job.completed_at = datetime.now(timezone.utc)
+        session.add(job)
+    if jobs:
+        session.commit()
+        logger.warning("stale_jobs_recovered", extra={"count": len(jobs), "user_id": user_id})
+    return len(jobs)
+
+
+def delete_job(
+    session: Session,
+    storage: StorageBackend,
+    job: AnalysisJob,
+    actor_user_id: int | None,
+) -> None:
+    if actor_user_id is not None:
+        actor = session.exec(
+            select(User)
+            .where(User.id == actor_user_id)
+            .execution_options(populate_existing=True)
+            .with_for_update()
+        ).one_or_none()
+        if actor is None or not actor.is_active:
+            raise ValueError("active actor is required")
+    locked_job = session.exec(
+        select(AnalysisJob)
+        .where(AnalysisJob.id == job.id)
+        .execution_options(populate_existing=True)
+        .with_for_update()
+    ).one_or_none()
+    if locked_job is None:
+        return
+    if locked_job.status in {"pending", "processing"}:
+        session.rollback()
+        raise JobBusyError
+
+    revision_id = session.exec(
+        select(VoucherRevision.id).where(VoucherRevision.job_id == locked_job.id)
+    ).first()
+    if revision_id is not None:
+        session.rollback()
+        raise WorkflowProtectedJobError
+
+    locked_job_id = int(locked_job.id)
     objects = []
-    if job.source_object_key:
-        objects.append(("source", job.source_object_key))
-    if job.excel_object_key:
-        objects.append(("excel", job.excel_object_key))
+    if locked_job.source_object_key:
+        objects.append(("source", locked_job.source_object_key))
+    excel_key = locked_job.excel_object_key or (
+        f"users/{locked_job.user_id}/jobs/{locked_job.id}/voucher.xlsx"
+    )
+    objects.append(("excel", excel_key))
+
+    if locked_job.status != "deleting":
+        previous_status = locked_job.status
+        locked_job.status = "deleting"
+        locked_job.error_code = None
+        locked_job.error_message = None
+        locked_job.deletion_started_at = datetime.now(timezone.utc)
+        session.add(locked_job)
+        session.add(
+            AuditEvent(
+                actor_user_id=actor_user_id,
+                action="job.deletion_started",
+                subject_type="analysis_job",
+                subject_id=int(locked_job.id),
+                before_state=previous_status,
+                after_state="deleting",
+            )
+        )
+        session.commit()
+    else:
+        session.commit()
 
     failed_types: list[str] = []
     for object_type, key in objects:
@@ -232,7 +420,7 @@ def delete_job(session: Session, storage: StorageBackend, job: AnalysisJob) -> N
             logger.error(
                 "storage_delete_failed",
                 extra={
-                    "job_id": job.id,
+                    "job_id": locked_job_id,
                     "object_type": object_type,
                     "exception_type": type(exc).__name__,
                 },
@@ -241,6 +429,66 @@ def delete_job(session: Session, storage: StorageBackend, job: AnalysisJob) -> N
         session.rollback()
         raise StorageDeleteError(",".join(failed_types))
 
-    session.delete(job)
-    session.commit()
-    logger.info("job_deleted", extra={"job_id": job.id})
+    final_job = session.exec(
+        select(AnalysisJob)
+        .where(AnalysisJob.id == locked_job_id)
+        .execution_options(populate_existing=True)
+        .with_for_update()
+    ).one_or_none()
+    if final_job is None:
+        session.rollback()
+        return
+    if final_job.status != "deleting":
+        session.rollback()
+        raise JobDeleteFinalizeError
+    session.delete(final_job)
+    session.add(
+        AuditEvent(
+            actor_user_id=actor_user_id,
+            action="job.deleted",
+            subject_type="analysis_job",
+            subject_id=locked_job_id,
+            before_state="deleting",
+            after_state="deleted",
+        )
+    )
+    try:
+        session.commit()
+    except Exception as exc:
+        session.rollback()
+        logger.error(
+            "job_delete_finalize_failed",
+            extra={"job_id": locked_job_id, "exception_type": type(exc).__name__},
+        )
+        raise JobDeleteFinalizeError from exc
+    logger.info("job_deleted", extra={"job_id": locked_job_id})
+
+
+def recover_stale_deletions(
+    session: Session,
+    storage: StorageBackend,
+    stale_minutes: int,
+) -> int:
+    """Finish previously authorized, interrupted deletions idempotently."""
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=stale_minutes)
+    job_ids = list(
+        session.exec(
+            select(AnalysisJob.id).where(
+                AnalysisJob.status == "deleting",
+                AnalysisJob.deletion_started_at < cutoff,
+            )
+        ).all()
+    )
+    completed = 0
+    for job_id in job_ids:
+        job = session.get(AnalysisJob, job_id)
+        if job is None:
+            continue
+        try:
+            delete_job(session, storage, job, actor_user_id=None)
+        except (StorageDeleteError, JobDeleteFinalizeError, WorkflowProtectedJobError):
+            continue
+        completed += 1
+    if completed:
+        logger.warning("stale_deletions_recovered", extra={"count": completed})
+    return completed

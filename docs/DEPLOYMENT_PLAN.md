@@ -47,7 +47,7 @@ docker run --rm -p 8080:8080 -e PORT=8080 receipt-beta
 curl -f http://localhost:8080/health
 ```
 
-컨테이너 시작 명령은 먼저 `alembic upgrade head`를 실행한 뒤 Uvicorn을 시작한다. 기본 환경변수에서는 컨테이너 내부 SQLite와 LocalStorage를 쓰므로 `/health` 확인용이다. 이 데이터는 컨테이너 종료 시 보존되지 않는다.
+컨테이너 시작 명령은 Uvicorn만 실행한다. 스키마 변경은 서비스와 분리된 단일 migration Job으로 먼저 적용한다. 기본 환경변수에서는 컨테이너 내부 SQLite와 LocalStorage를 쓰므로 `/health` 확인용이며, 이 데이터는 컨테이너 종료 시 보존되지 않는다.
 
 ## 4. 이미지 게시
 
@@ -92,11 +92,13 @@ gcloud run deploy receipt-beta \
   --max-instances 3 \
   --concurrency 4 \
   --timeout 120s \
-  --set-env-vars APP_ENV=prod,STORAGE_BACKEND=s3,ALLOWED_HOSTS=SERVICE_HOST,JOB_DAILY_LIMIT=20,BUSINESS_TIMEZONE=Asia/Seoul,MAX_UPLOAD_BYTES=1000000,MAX_DOCUMENT_BYTES=10000000,OCR_PROVIDER=mock,LLM_PROVIDER=mock \
+  --set-env-vars APP_ENV=prod,STORAGE_BACKEND=s3,ALLOWED_HOSTS=SERVICE_HOST,JOB_DAILY_LIMIT=20,BUSINESS_TIMEZONE=Asia/Seoul,MAX_UPLOAD_BYTES=1000000,MAX_DOCUMENT_BYTES=10000000,MAX_REQUEST_BYTES=12000000,PROCESSING_STALE_MINUTES=15,OCR_PROVIDER=mock,LLM_PROVIDER=mock,INTEGRATION_PROVIDER=disabled \
   --set-secrets DATABASE_URL=receipt-database-url:latest,SECRET_KEY=receipt-secret-key:latest,INVITE_CODE=receipt-invite-code:latest,S3_ENDPOINT_URL=receipt-s3-endpoint:latest,S3_BUCKET=receipt-s3-bucket:latest,S3_ACCESS_KEY_ID=receipt-s3-access-key:latest,S3_SECRET_ACCESS_KEY=receipt-s3-secret-key:latest
 ```
 
-CLOVA 조합을 승인한 배포에서 `OCR_PROVIDER=clova`, `LLM_PROVIDER=hyperclova`, `LLM_MODEL=HCX-DASH-002`를 환경변수에 추가하고 `CLOVA_OCR_INVOKE_URL`, `CLOVA_OCR_SECRET`, `CLOVA_STUDIO_API_KEY`를 Secret Manager 참조로 주입한다. OCR 또는 LLM은 한쪽만 활성화할 수도 있다. OCR 자격증명이 없는 상태에서 이미지/PDF Job은 안전하게 실패하고, LLM 자격증명이 없거나 호출이 실패하면 Mock 구조화기로 되돌아간다.
+CLOVA 조합을 승인한 배포에서 `OCR_PROVIDER=clova`, `LLM_PROVIDER=hyperclova`, `LLM_MODEL=HCX-DASH-002`, `CLOVA_OCR_ALLOWED_HOSTS=실제-invoke-host`, `LLM_ALLOWED_HOSTS=clovastudio.stream.ntruss.com`을 환경변수에 추가하고 `CLOVA_OCR_INVOKE_URL`, `CLOVA_OCR_SECRET`, `CLOVA_STUDIO_API_KEY`를 Secret Manager 참조로 주입한다. OCR 또는 LLM은 한쪽만 활성화할 수도 있다. OCR 자격증명이 없는 상태에서 이미지/PDF Job은 안전하게 실패하고, LLM 자격증명이 없거나 호출이 실패하면 Mock 구조화기로 되돌아간다.
+
+Phase 4 기반은 기본 `INTEGRATION_PROVIDER=disabled`로 배포한다. 네트워크 없는 승인/멱등 흐름을 검증하는 환경에만 `dry_run`을 사용하며 실제 ERP/RPA Provider는 별도 보안 승인과 sandbox 검증 전에는 등록하지 않는다.
 
 Cloud Run 인증을 공개로 두는 이유는 애플리케이션의 초대코드·세션 로그인을 사용하기 때문이다. `/health` 외 기능 라우트는 앱 인증을 요구한다. `min-instances=0`으로 유휴 과금을 줄인다.
 
@@ -120,6 +122,8 @@ DATABASE_URL="postgresql+psycopg://..." python scripts/create_admin.py admin@exa
 
 Cloud Run Job을 쓸 때도 DB URL과 비밀번호를 셸 히스토리나 로그에 평문으로 남기지 말고 Secret Manager를 사용한다.
 
+관리자 계정은 업무 승인자 권한을 자동으로 갖지 않는다. 최초 관리자로 로그인한 뒤 사용자 관리 화면에서 별도의 활성 사용자에게 승인자 권한을 부여한다. 권한 부여·회수는 감사 이벤트로 남는다.
+
 ## 7. 마이그레이션과 롤백
 
 서비스 배포 전에 단일 Cloud Run migration Job이 Alembic을 최신 리비전으로 적용한다. 새 스키마 배포 전에는 Supabase 백업 상태를 확인하고 하위 호환 마이그레이션을 우선한다. 서비스 컨테이너와 프로덕션 시작 경로에서는 `create_all` 또는 자동 마이그레이션을 사용하지 않는다. `/ready`가 DB 연결, Alembic head 일치, Storage 접근을 모두 확인한 뒤에만 트래픽을 받게 한다.
@@ -139,6 +143,8 @@ gcloud run services update-traffic receipt-beta --region asia-northeast3 --to-re
 - 일일 Job 한도와 `.txt` 1MB·문서 10MB 제한을 임의로 완화하지 않는다.
 - 버킷 공개 설정과 자격증명 권한을 정기 점검한다.
 - Job 삭제 시 source와 Excel 객체가 함께 삭제되는지 확인한다.
+- 승인 요청과 모의 검증 전에 원본 digest 불일치가 차단되는지 승인된 비식별 샘플로 확인한다.
+- 관리자 화면의 `중단 작업 안전 점검` 또는 동일 이미지의 `python scripts/reconcile_stale.py`를 운영 절차에 포함한다. 이 작업은 외부 전송을 재시도하지 않는다.
 - 로그에는 Job id, 상태, 처리 메타데이터만 남기고 `raw_text`와 추출 결과 원문을 기록하지 않는다.
 - 실제 영수증에는 개인정보가 있을 수 있으므로 베타 사용자와 OCR 문서 전송, LLM 텍스트 전송, 보존·삭제 정책을 사전에 합의한다.
 - CLOVA OCR 호출량과 HyperCLOVA X 토큰 비용 한도를 각각 설정한다. 예상치 못한 증가 시 `OCR_PROVIDER=mock`, `LLM_PROVIDER=mock`으로 새 리비전을 배포한다.

@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     clova_studio_api_key: str | None = None
     llm_allowed_hosts: str = "clovastudio.stream.ntruss.com"
     llm_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
+    integration_provider: Literal["disabled", "dry_run"] = "disabled"
     database_url: str = "sqlite:///./app.db"
     secret_key: str = "REDACTED_LEGACY_SESSION_KEY"
     invite_code: str = "REDACTED_LEGACY_INVITE_CODE"
@@ -38,6 +39,10 @@ class Settings(BaseSettings):
     business_timezone: str = "Asia/Seoul"
     max_upload_bytes: int = Field(default=1_000_000, ge=1_024, le=10_000_000)
     max_document_bytes: int = Field(default=10_000_000, ge=1_024, le=50_000_000)
+    max_request_bytes: int = Field(default=12_000_000, ge=2_048, le=60_000_000)
+    max_filename_chars: int = Field(default=255, ge=32, le=512)
+    max_ocr_text_chars: int = Field(default=100_000, ge=1_000, le=1_000_000)
+    processing_stale_minutes: int = Field(default=15, ge=5, le=1_440)
 
     @field_validator("business_timezone")
     @classmethod
@@ -50,6 +55,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_settings(self) -> "Settings":
+        if self.max_request_bytes <= self.max_document_bytes:
+            raise ValueError("MAX_REQUEST_BYTES must be larger than MAX_DOCUMENT_BYTES")
         if self.app_env != "prod":
             return self
 
