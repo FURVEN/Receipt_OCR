@@ -3,6 +3,9 @@ from pathlib import Path
 from sqlmodel import Session, select
 
 from app.db_models import AnalysisJob
+from app.main import app, get_document_extractor_backend, settings
+from app.models import ExtractedDocument
+from app.services.document_extractor import ExtractionRequest
 
 
 def test_create_text_job_redirects_to_detail(user_client, samples):
@@ -27,10 +30,70 @@ def test_upload_txt_creates_job(user_client, samples, test_engine):
         assert job.original_filename == "receipt.txt"
 
 
-def test_upload_png_rejected(user_client):
+def test_upload_png_creates_completed_job_with_extractor(user_client, test_engine):
+    class StubExtractor:
+        def extract(self, request: ExtractionRequest) -> ExtractedDocument:
+            assert request.media_type == "image/png"
+            assert request.file_data == b"image"
+            return ExtractedDocument(
+                document_type="receipt",
+                transaction_date="2026-07-14",
+                vendor_name="이미지 상점",
+                item_name="테스트",
+                supply_amount=1000,
+                vat_amount=100,
+                total_amount=1100,
+                payment_method="카드",
+                confidence_score=0.9,
+                missing_fields=[],
+                raw_text="이미지 상점\n합계금액: 1,100",
+            )
+
+    app.dependency_overrides[get_document_extractor_backend] = lambda: StubExtractor()
     response = user_client.post("/jobs", files={"file": ("receipt.png", b"image", "image/png")})
+    assert response.status_code == 200
+    with Session(test_engine) as session:
+        job = session.exec(select(AnalysisJob)).one()
+        assert job.status == "completed"
+        assert job.source_type == "image"
+        assert job.source_object_key == f"users/1/jobs/{job.id}/source.png"
+        assert job.raw_text.startswith("이미지 상점")
+        assert app.state.storage.load(job.source_object_key) == b"image"
+
+
+def test_upload_unsupported_extension_rejected(user_client):
+    response = user_client.post("/jobs", files={"file": ("receipt.exe", b"data", "application/octet-stream")})
     assert response.status_code == 400
-    assert "txt 파일만" in response.text
+    assert "PDF 파일만" in response.text
+
+
+def test_upload_pdf_creates_failed_job_in_default_mock_mode(user_client, test_engine):
+    response = user_client.post(
+        "/jobs",
+        files={"file": ("invoice.pdf", b"%PDF-test", "application/pdf")},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    with Session(test_engine) as session:
+        job = session.exec(select(AnalysisJob)).one()
+        assert job.status == "failed"
+        assert job.source_type == "pdf"
+        assert job.error_message == "문서에서 회계 정보를 추출하지 못했습니다"
+        assert job.source_object_key == f"users/1/jobs/{job.id}/source.pdf"
+        assert app.state.storage.load(job.source_object_key) == b"%PDF-test"
+        source_path = app.state.storage.root / job.source_object_key
+        job_id = int(job.id)
+    assert user_client.post(f"/jobs/{job_id}/delete", follow_redirects=False).status_code == 303
+    assert not source_path.exists()
+
+
+def test_upload_document_size_limit(user_client, test_engine, monkeypatch):
+    monkeypatch.setattr(settings, "max_document_bytes", 4)
+    response = user_client.post("/jobs", files={"file": ("receipt.png", b"12345", "image/png")})
+    assert response.status_code == 400
+    assert "파일 크기 제한" in response.text
+    with Session(test_engine) as session:
+        assert session.exec(select(AnalysisJob)).first() is None
 
 
 def test_empty_job_rejected(user_client):

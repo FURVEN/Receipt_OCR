@@ -17,13 +17,26 @@ from app.db import get_session
 from app.db_models import AnalysisJob, User
 from app.models import VoucherAnalysisResult
 from app.services.excel_exporter import ExcelExporter
-from app.services.job_service import count_jobs_today, create_job, delete_job, get_job_for_user, list_jobs
+from app.services.job_service import count_jobs_today, create_document_job, delete_job, get_job_for_user, list_jobs
+from app.services.document_extractor import (
+    DocumentExtractor,
+    ExtractionRequest,
+    get_document_extractor,
+)
 from app.storage import StorageBackend, get_storage
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 with (BASE_DIR / "samples" / "sample_ocr_texts.json").open(encoding="utf-8") as sample_file:
     SAMPLES = json.load(sample_file)
+
+DOCUMENT_MEDIA_TYPES = {
+    ".txt": "text/plain",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".pdf": "application/pdf",
+}
 
 settings = get_settings()
 app = FastAPI(title="AI Receipt-to-Voucher Automation")
@@ -36,10 +49,15 @@ app.add_middleware(
 app.mount("/static", StaticFiles(directory=str(BASE_DIR / "app" / "static")), name="static")
 templates = Jinja2Templates(directory=str(BASE_DIR / "app" / "templates"))
 app.state.storage = get_storage(settings)
+app.state.document_extractor = get_document_extractor(settings)
 
 
 def get_storage_backend() -> StorageBackend:
     return app.state.storage
+
+
+def get_document_extractor_backend() -> DocumentExtractor:
+    return app.state.document_extractor
 
 
 def _context(request: Request, user: User | None = None, **values: object) -> dict[str, object]:
@@ -230,6 +248,7 @@ async def create_job_route(
     user: User = Depends(require_user),
     session: Session = Depends(get_session),
     storage: StorageBackend = Depends(get_storage_backend),
+    extractor: DocumentExtractor = Depends(get_document_extractor_backend),
 ):
     if count_jobs_today(session, int(user.id)) >= settings.job_daily_limit:
         message = f"일일 분석 한도({settings.job_daily_limit}건)를 초과했습니다. 내일 다시 시도해 주세요."
@@ -238,34 +257,65 @@ async def create_job_route(
     source_type = "text"
     original_filename = None
     source_bytes: bytes | None = None
+    extraction_request = ExtractionRequest(raw_text=raw_text)
+    source_extension = ""
     if file is not None and file.filename:
         original_filename = file.filename
-        if Path(file.filename).suffix.lower() != ".txt":
-            return _render_job_form(request, user, session, raw_text=raw_text, error="txt 파일만 업로드 가능", status_code=400)
-        source_bytes = await file.read(settings.max_upload_bytes + 1)
-        if len(source_bytes) > settings.max_upload_bytes:
+        source_extension = Path(file.filename).suffix.lower()
+        media_type = DOCUMENT_MEDIA_TYPES.get(source_extension)
+        if media_type is None:
+            return _render_job_form(
+                request,
+                user,
+                session,
+                raw_text=raw_text,
+                error="txt, PNG, JPEG, PDF 파일만 업로드할 수 있습니다",
+                status_code=400,
+            )
+        size_limit = settings.max_upload_bytes if source_extension == ".txt" else settings.max_document_bytes
+        source_bytes = await file.read(size_limit + 1)
+        if len(source_bytes) > size_limit:
             return _render_job_form(request, user, session, raw_text=raw_text, error="업로드 파일 크기 제한을 초과했습니다", status_code=400)
-        decoded = None
-        for encoding in ("utf-8", "cp949"):
-            try:
-                decoded = source_bytes.decode(encoding)
-                break
-            except UnicodeDecodeError:
-                continue
-        if decoded is None:
-            return _render_job_form(request, user, session, raw_text=raw_text, error="파일 인코딩을 읽을 수 없습니다", status_code=400)
-        raw_text = decoded
-        source_type = "file"
+        if source_extension == ".txt":
+            decoded = None
+            for encoding in ("utf-8", "cp949"):
+                try:
+                    decoded = source_bytes.decode(encoding)
+                    break
+                except UnicodeDecodeError:
+                    continue
+            if decoded is None:
+                return _render_job_form(request, user, session, raw_text=raw_text, error="파일 인코딩을 읽을 수 없습니다", status_code=400)
+            raw_text = decoded
+            source_type = "file"
+            extraction_request = ExtractionRequest(raw_text=raw_text, filename=original_filename)
+        else:
+            source_type = "pdf" if source_extension == ".pdf" else "image"
+            extraction_request = ExtractionRequest(
+                file_data=source_bytes,
+                media_type=media_type,
+                filename=original_filename,
+            )
 
     try:
-        job = create_job(session, int(user.id), raw_text, source_type, original_filename)
+        job = create_document_job(
+            session,
+            int(user.id),
+            extraction_request,
+            extractor,
+            source_type,
+            original_filename,
+        )
     except ValueError:
-        return _render_job_form(request, user, session, raw_text=raw_text, error="분석할 텍스트를 입력해 주세요", status_code=400)
+        return _render_job_form(request, user, session, raw_text=raw_text, error="분석할 텍스트 또는 문서 파일을 입력해 주세요", status_code=400)
 
-    if source_type == "file" and source_bytes is not None:
-        key = f"users/{user.id}/jobs/{job.id}/source.txt"
+    if source_bytes is not None:
+        key = f"users/{user.id}/jobs/{job.id}/source{source_extension}"
         try:
             storage.save(key, source_bytes)
+            job.source_object_key = key
+            session.add(job)
+            session.commit()
         except Exception:
             session.delete(job)
             session.commit()

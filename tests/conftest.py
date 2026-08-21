@@ -11,6 +11,7 @@ from app.auth import hash_password
 from app.db import get_session
 from app.db_models import User
 from app.main import app
+from app.services.document_extractor import MockLlmProvider, ProviderDocumentExtractor, UnavailableOcrProvider
 from app.storage import LocalStorage
 
 
@@ -48,10 +49,13 @@ def client(test_engine, tmp_path) -> Generator[TestClient, None, None]:
 
     app.dependency_overrides[get_session] = override_session
     original_storage = app.state.storage
+    original_extractor = app.state.document_extractor
     app.state.storage = LocalStorage(tmp_path / "storage")
+    app.state.document_extractor = ProviderDocumentExtractor(UnavailableOcrProvider(), MockLlmProvider())
     with TestClient(app) as test_client:
         yield test_client
     app.state.storage = original_storage
+    app.state.document_extractor = original_extractor
     app.dependency_overrides.clear()
 
 
@@ -85,7 +89,9 @@ def other_client(test_engine, tmp_path):
 
     app.dependency_overrides[get_session] = override_session
     original_storage = app.state.storage
+    original_extractor = app.state.document_extractor
     app.state.storage = LocalStorage(tmp_path / "storage")
+    app.state.document_extractor = ProviderDocumentExtractor(UnavailableOcrProvider(), MockLlmProvider())
     create_user(test_engine, "other@example.com")
     test_client = TestClient(app)
     response = test_client.post("/login", data={"email": "other@example.com", "password": "password123"})
@@ -93,6 +99,7 @@ def other_client(test_engine, tmp_path):
     yield test_client
     test_client.close()
     app.state.storage = original_storage
+    app.state.document_extractor = original_extractor
     app.dependency_overrides.clear()
 
 

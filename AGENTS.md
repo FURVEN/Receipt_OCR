@@ -14,7 +14,7 @@ Codex 작업 지침 파일. 이 저장소에서 작업하는 에이전트는 코
 |-------|------|------|
 | **Phase 0** Local Prototype | 티켓 확정 (`docs/IMPLEMENTATION_TICKETS.md` T0~T9) | 분석 파이프라인 로컬 검증. 이 단계에 한해 DB·인증·Storage 없음 |
 | **Phase 1** Private Beta | 티켓 확정 (`docs/IMPLEMENTATION_TICKETS_PHASE1.md` P1-T1~T13) | 인증, DB(SQLModel+Alembic), Storage, Dashboard, 관리자, 사용량 제한, Cloud Run 배포 |
-| **Phase 2** AI/OCR | 미착수 | 실제 OCR/LLM, 이미지·PDF — **지금 구현 금지** |
+| **Phase 2** AI/OCR | 진행 중 (`docs/IMPLEMENTATION_TICKETS_PHASE2.md`) | 교체형 OCR/LLM Provider, CLOVA OCR, HyperCLOVA X, Mock fallback |
 | **Phase 3** RPA/ERP | 미착수 | ERP/SAP·RPA·승인 워크플로우 — **지금 구현 금지** |
 
 ## Document Precedence
@@ -22,10 +22,12 @@ Codex 작업 지침 파일. 이 저장소에서 작업하는 에이전트는 코
 1. `AGENTS.md` (본 파일)
 2. **`docs/FINAL_HANDOVER.md` — 최종 인계 문서. 티켓 순서(T0~T9 → B1~B12)와 충돌 해소의 최종 기준. 다른 문서와 충돌 시 이 문서가 이긴다**
 3. `docs/ROADMAP.md` — 전환 설계, 기술 결정, Phase 정의
-4. `docs/IMPLEMENTATION_TICKETS_PHASE1.md` — Phase 1 티켓 상세 (B1~B12 = P1-T2~P1-T13. P1-T1은 FINAL_HANDOVER의 Phase 0 절로 대체됨)
-5. `docs/IMPLEMENTATION_TICKETS.md` — Phase 0 티켓 상세 (FINAL_HANDOVER §5의 수정 사항이 우선)
-6. `docs/SAMPLE_DATA_SPEC.md` — 샘플 데이터·기대값의 단일 출처
-7. `docs/TEST_CASES.md` — Phase 0 로직 테스트 정의
+4. `docs/IMPLEMENTATION_TICKETS_PHASE2.md` — Phase 2 티켓 상세
+5. `docs/PROVIDER_GUIDE.md` — OCR/LLM Provider 확장 계약
+6. `docs/IMPLEMENTATION_TICKETS_PHASE1.md` — Phase 1 티켓 상세 (B1~B12 = P1-T2~P1-T13. P1-T1은 FINAL_HANDOVER의 Phase 0 절로 대체됨)
+7. `docs/IMPLEMENTATION_TICKETS.md` — Phase 0 티켓 상세 (FINAL_HANDOVER §5의 수정 사항이 우선)
+8. `docs/SAMPLE_DATA_SPEC.md` — 샘플 데이터·기대값의 단일 출처
+9. `docs/TEST_CASES.md` — Phase 0 로직 테스트 정의
 
 `docs/`의 1차 설계 문서(PROJECT_BRIEF, REQUIREMENTS, ARCHITECTURE, DATA_MODEL, API_SPEC, FOLDER_STRUCTURE, TEST_PLAN)는 배경 참고용이다. 특히 그 문서들의 "DB 없음·무저장·로그인 없음" 원칙은 **Phase 0에만 유효**하며 Phase 1 작업에서는 적용하지 않는다.
 
@@ -33,6 +35,7 @@ Codex 작업 지침 파일. 이 저장소에서 작업하는 에이전트는 코
 
 - Python 3.12, FastAPI, Pydantic v2, Jinja2 (서버 렌더링), openpyxl, pytest
 - **Phase 1 추가**: SQLModel + Alembic (로컬 SQLite / 프로덕션 Supabase Postgres), passlib[bcrypt] + SessionMiddleware(itsdangerous) 세션 인증, boto3 (S3 호환 Storage — R2/Supabase), Docker + Cloud Run
+- **Phase 2 추가**: 독립 OCR/LLM Provider, CLOVA OCR REST API, HyperCLOVA X `HCX-DASH-002` Function Calling
 
 ## Commands
 
@@ -57,7 +60,7 @@ app/
   auth.py            # 해시/세션/require_user/require_admin   (Phase 1)
   storage.py         # StorageBackend: LocalStorage / S3Storage (Phase 1)
   services/          # 비즈니스 로직 — fastapi/starlette import 금지
-    mock_extractor.py / account_recommender.py / amount_validator.py
+    mock_extractor.py / document_extractor.py / account_recommender.py / amount_validator.py
     voucher_generator.py / excel_exporter.py / analyzer.py
     job_service.py   # Job 생성·조회·삭제·집계                (Phase 1)
   templates/         # base, login, signup, dashboard, job_new, job_detail, admin
@@ -76,7 +79,9 @@ Dockerfile, run.py, requirements.txt, .env.example
 - Python 3.12 문법 (`str | None`, `list[str]`). 금액은 전 구간 `int`(원). float 금액 금지.
 - 서비스 로직은 `app/services/`에 — 이 디렉터리에서 `fastapi`/`starlette` import 금지. 라우트는 서비스 함수만 호출한다.
 - 파이프라인 Pydantic 모델(`app/models.py`)과 DB 모델(`app/db_models.py`)을 분리 유지한다.
-- MockExtractor가 기본이자 유일한 추출기다 — API 키·외부 네트워크 없이 전체 기능과 pytest가 동작해야 한다.
+- OCR과 LLM은 각각 `OcrProvider`와 `LlmProvider` 뒤에 둔다. `OCR_PROVIDER`, `LLM_PROVIDER` 설정과 Provider registry로 독립 교체·추가할 수 있어야 한다.
+- 기본값은 양쪽 모두 `mock`이다. API 키 없이 전체 Mock 기능과 pytest가 동작해야 한다.
+- 기본 운영 후보는 CLOVA OCR + HyperCLOVA X `HCX-DASH-002`다. LLM Function Calling 결과도 Pydantic으로 재검증하며 API 요청·응답 원문은 로그에 남기지 않는다.
 - **사용자 데이터 격리**: Job 조회·삭제·다운로드 쿼리에 반드시 `user_id` 조건 (관리자만 예외). 타인 리소스는 403이 아니라 **404** (존재 노출 금지).
 - 파일은 StorageBackend 경유로만 접근. 공개 URL·presigned URL 발급 금지, 다운로드는 권한 검증 후 앱이 스트리밍.
 - 로그에 `raw_text`·추출 결과 원문을 남기지 않는다 — Job id와 메타데이터만.
@@ -88,12 +93,12 @@ Dockerfile, run.py, requirements.txt, .env.example
 
 ## Do Not Do
 
-- Phase 2·3 선구현 금지: 실제 OCR API, Claude/OpenAI 호출, 이미지·PDF 업로드, ERP/SAP·RPA 연동, 승인 워크플로우.
+- Phase 3 선구현 금지: ERP/SAP·RPA 연동, 승인 워크플로우.
 - React/Vue/Next.js 및 외부 JS/CSS 프레임워크(CDN 포함) 금지. HTMX도 티켓에 명시되기 전에는 도입하지 않는다.
 - Kubernetes, 마이크로서비스 분리, 멀티테넌시(조직/팀 계층), 비동기 큐/워커, 결제 기능 금지.
 - 이메일 인증·비밀번호 재설정·소셜 로그인(OAuth)·JWT 금지 — 초대코드 + 세션 쿠키만.
-- 실제 회계/세무 검증 시스템처럼 과장 금지 — "Mock 기반 Private Beta" 명시 유지.
-- 티켓(P1-T1~T13) 범위 밖 기능 추가 금지.
+- 실제 회계/세무 검증 시스템처럼 과장 금지 — "AI 보조 Private Beta"이며 사람의 검토가 필요하다고 명시한다.
+- 확정 티켓(Phase 0~2) 범위 밖 기능 추가 금지.
 
 ## Definition of Done (Phase 1)
 
@@ -104,3 +109,12 @@ Dockerfile, run.py, requirements.txt, .env.example
 - [ ] `.env` 없이 로컬 실행(SQLite + LocalStorage), `docker build` + `/health` 성공
 - [ ] `docs/DEPLOYMENT_PLAN.md`만으로 Cloud Run 배포 재현 가능
 - [ ] 로그에 영수증 원문 미기록, 비밀번호는 bcrypt 해시로만 저장
+
+## Definition of Done (Phase 2)
+
+- [ ] 기본 Mock 모드가 API 키·외부 네트워크 없이 기존 전체 흐름을 완주
+- [ ] OCR과 LLM Provider를 서로 독립적으로 설정·등록·교체 가능
+- [ ] CLOVA OCR에서 PNG/JPEG/PDF를 텍스트화하고 HyperCLOVA X가 회계 필드로 구조화
+- [ ] Function Calling 변환, LLM Mock fallback, binary 실패가 fake client 테스트로 검증됨
+- [ ] 원본 문서는 비공개 Storage에 저장되고 Job 삭제 시 Excel과 함께 삭제됨
+- [ ] Alembic `0002` 적용, 전체 `pytest` 통과, OCR/LLM API 키는 저장소·로그에 없음
