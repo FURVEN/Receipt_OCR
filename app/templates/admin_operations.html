@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}운영 현황{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <p class="eyebrow">운영 · 읽기 전용</p>
+    <h1>서비스 운영 현황</h1>
+    <p>사용자 문서 내용 없이 {{ snapshot.window_days }}일 사용량, 실패와 복구 필요 상태를 확인합니다. {{ snapshot.generated_at|local_datetime }} KST 기준입니다.</p>
+  </div>
+</div>
+{% include "admin_nav.html" %}
+
+{% if runtime_blockers %}<div class="alert alert-error" role="alert"><strong>실사용 금지</strong><p>아래 운영 필수 조건을 먼저 해결하세요.</p><ul>{% for blocker in runtime_blockers %}<li>{{ blocker }}</li>{% endfor %}</ul></div>{% else %}<p class="alert alert-success" role="status"><strong>실사용 준비 완료</strong> — 영속 Runtime과 최신 스키마 조건을 충족했습니다.</p>{% endif %}
+{% for warning in runtime_warnings %}<p class="alert alert-warning" role="status">{{ warning }}</p>{% endfor %}
+
+<section class="panel">
+  <div class="section-heading"><div><p class="eyebrow">Runtime</p><h2>현재 실행 구성</h2></div><span class="status-badge {{ 'completed' if runtime.schema == 'current' else 'failed' }}">Schema {{ runtime.schema }}</span></div>
+  <dl class="runtime-grid">
+    <div><dt>환경</dt><dd>{{ runtime.environment }}</dd></div>
+    <div><dt>DB 종류</dt><dd>{{ runtime.database }}</dd></div>
+    <div><dt>Storage</dt><dd>{{ runtime.storage }}</dd></div>
+    <div><dt>OCR</dt><dd>{{ runtime.ocr }}</dd></div>
+    <div><dt>LLM</dt><dd>{{ runtime.llm }}</dd></div>
+    <div><dt>외부 연동</dt><dd>{{ runtime.integration }}</dd></div>
+  </dl>
+</section>
+
+<div class="section-heading metric-group-heading"><div><p class="eyebrow">우선 확인</p><h2>조치 필요 상태</h2></div></div>
+<section class="summary-grid" aria-label="조치 필요 지표">
+  <article class="metric-card {{ 'danger' if snapshot.failures_in_window else '' }}"><span>현재 보관 중 최근 {{ snapshot.window_days }}일 실패</span><strong>{{ snapshot.failures_in_window }}건</strong></article>
+  <article class="metric-card {{ 'warning' if snapshot.pending_approvals else '' }}"><span>승인 대기</span><strong>{{ snapshot.pending_approvals }}건</strong></article>
+  <article class="metric-card {{ 'warning' if snapshot.reconciliation_required else '' }}"><span>전송 결과 대조 필요</span><strong>{{ snapshot.reconciliation_required }}건</strong></article>
+  <article class="metric-card {{ 'danger' if snapshot.maintenance.total else '' }}"><span>복구 필요</span><strong>{{ snapshot.maintenance.total }}건</strong></article>
+</section>
+
+<div class="section-heading metric-group-heading"><div><p class="eyebrow">서비스 규모</p><h2>사용량과 역할 현황</h2></div></div>
+<section class="summary-grid" aria-label="서비스 사용량과 사용자 지표">
+  <article class="metric-card"><span>활성 사용자</span><strong>{{ snapshot.users_active }} / {{ snapshot.users_total }}</strong></article>
+  <article class="metric-card"><span>현재 보관 분석</span><strong>{{ snapshot.stored_jobs_total }}건</strong></article>
+  <article class="metric-card"><span>누적 분석 시도</span><strong>{{ snapshot.usage_total }}건</strong></article>
+  <article class="metric-card accent"><span>최근 {{ snapshot.window_days }}일 시도</span><strong>{{ snapshot.attempts_in_window }}건</strong></article>
+  <article class="metric-card"><span>현재 보관 중 최근 {{ snapshot.window_days }}일 생성</span><strong>{{ snapshot.current_jobs_created_in_window }}건</strong></article>
+  <article class="metric-card"><span>활성 관리자 / 승인자</span><strong>{{ snapshot.active_admins }} / {{ snapshot.active_approvers }}</strong></article>
+</section>
+
+<div class="operations-grid">
+  <section class="panel">
+    <p class="eyebrow">현재 상태</p><h2>보관 Job 상태별 건수</h2>
+    {% if snapshot.status_counts %}<dl>{% for status, count in snapshot.status_counts.items() %}<dt>{{ status_labels.get(status, '기타') }} <code>{{ status }}</code></dt><dd>{{ count }}건</dd>{% endfor %}</dl>{% else %}<p class="muted">보관 중인 분석이 없습니다.</p>{% endif %}
+  </section>
+  <section class="panel">
+    <p class="eyebrow">복구 대상</p><h2>중단 작업 사전 확인</h2>
+    <dl><dt>분석 처리</dt><dd>{{ snapshot.maintenance.stale_processing }}건</dd><dt>삭제 마무리</dt><dd>{{ snapshot.maintenance.stale_deleting }}건</dd><dt>모의 전송</dt><dd>{{ snapshot.maintenance.stale_dispatching }}건</dd></dl>
+    <p class="muted">아래 명시적 복구 작업을 실행하기 전 대상을 확인하세요.</p>
+  </section>
+</div>
+
+<section class="panel recovery-panel">
+  <p class="eyebrow">상태 변경 · 명시적 실행</p><h2>중단 작업 안전 점검</h2>
+  <p>분석 {{ snapshot.maintenance.stale_processing }}건은 실패로 전환하고, 삭제 {{ snapshot.maintenance.stale_deleting }}건은 Storage 정리를 마무리하며, 모의 전송 {{ snapshot.maintenance.stale_dispatching }}건은 수동 대조 상태로 전환합니다. 외부 시스템으로 재전송하지 않습니다.</p>
+  <p class="muted">표시 건수는 화면을 연 시점의 참고값입니다. 실행 시 현재 상태와 기준 시각으로 대상을 다시 조회하므로 실제 처리 수는 달라질 수 있습니다.</p>
+  <form action="/admin/maintenance/reconcile" method="post" data-protected-action>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label class="confirm-check"><input type="checkbox" name="confirm_reconcile" value="yes" required {% if snapshot.maintenance.total == 0 %}disabled{% endif %}> {{ snapshot.maintenance.total }}건의 중단 상태를 안전하게 전환합니다.</label>
+    <button class="danger" type="submit" {% if snapshot.maintenance.total == 0 %}disabled{% endif %}>{{ '점검할 작업 없음' if snapshot.maintenance.total == 0 else '중단 작업 점검 실행' }}</button>
+    <span class="processing-status" role="status" aria-live="polite"></span>
+  </form>
+</section>
+
+<section class="panel">
+  <div class="section-heading"><div><p class="eyebrow">현재 보관 중 최근 실패</p><h2>최대 20건의 안전 진단 정보</h2></div><span class="status-badge neutral">원문 제외</span></div>
+  {% if snapshot.recent_failures %}
+  <div class="table-wrap" role="region" tabindex="0" aria-label="최근 실패 분석">
+    <table><caption class="sr-only">현재 보관 중인 최근 실패 분석 최대 20건</caption><thead><tr><th scope="col">시각</th><th scope="col">Job</th><th scope="col">상태</th><th scope="col">오류 코드</th><th scope="col">OCR / LLM</th><th scope="col">대체 처리</th><th scope="col">처리 시간</th></tr></thead>
+    <tbody>{% for row in snapshot.recent_failures %}<tr><td>{{ row.created_at|local_datetime }} KST</td><td>#{{ row.job_id }}</td><td>{{ status_labels.get(row.status, '기타') }} <code>{{ row.status }}</code></td><td><code>{{ row.error_code }}</code></td><td>{{ row.ocr_provider }} / {{ row.llm_provider }}</td><td>{{ '사용' if row.fallback_used else '미사용' }}</td><td>{% if row.processing_ms is not none %}{{ row.processing_ms }}ms{% else %}—{% endif %}</td></tr>{% endfor %}</tbody></table>
+  </div>
+  {% else %}<p class="muted">현재 보관 데이터에 실패한 분석이 없습니다.</p>{% endif %}
+</section>
+{% endblock %}

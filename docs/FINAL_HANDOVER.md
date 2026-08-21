@@ -4,7 +4,8 @@
 > **이 문서와 다른 문서가 충돌하면 이 문서가 이긴다.** 세부 구현 명세는 각 절에서 지정한 참조 문서를 따른다.
 > 이전의 "P1-T1 검토 반영 사항" 같은 보정 레이어는 본 문서의 티켓 정의에 병합되어 더 이상 별도로 존재하지 않는다.
 >
-> **2026-07-14 확장 주석:** 이 문서는 Phase 0~1 인계 기준으로 유지한다. 이후 사용자가 승인한 Phase 2와 Phase 3~4 범위는 최신 `AGENTS.md`, `IMPLEMENTATION_TICKETS_PHASE2.md`, `IMPLEMENTATION_TICKETS_PHASE3_4.md`가 본 문서의 "이번 구현 제외" 문구보다 우선한다.
+> **2026-07-14 확장 주석:** 이 문서는 Phase 0~1 인계 기준으로 유지한다. 이후 사용자가 승인한 Phase 2~5 범위는 최신 `AGENTS.md`, `IMPLEMENTATION_TICKETS_PHASE2.md`, `IMPLEMENTATION_TICKETS_PHASE3_4.md`, `IMPLEMENTATION_TICKETS_PHASE5.md`가 본 문서의 "이번 구현 제외" 및 초기 Phase 1 티켓의 추가 스키마 금지 문구보다 우선한다.
+> **2026-07-15 운영 보정:** B11의 시작 시 migration·CI 제외 지시는 폐기한다. 프로덕션 서비스 CMD는 Uvicorn만 실행하고, 동일 image digest의 단일 migration Job → 실제 설정 preflight Job → no-traffic candidate smoke → traffic 전환 순서를 사용한다. SQLite/Postgres/컨테이너 GitHub Actions gate는 Phase 5 완료 조건이다. 세부 명령은 `DEPLOYMENT_PLAN.md`가 기준이다.
 
 ---
 
@@ -350,10 +351,10 @@ Do not do: 실 Postgres/S3 테스트, 권한 검증 완화 금지.
 Ticket ID: B11
 Goal: 배포 — Dockerfile + Cloud Run 절차 문서.
 Files to create or modify: Dockerfile, .dockerignore, docs/DEPLOYMENT_PLAN.md, .env.example
-Detailed instructions: P1-T12를 따른다. CMD에서 alembic upgrade head 후 uvicorn(PORT 환경변수), 환경변수 표·Supabase/R2 준비 체크리스트·gcloud 명령·롤백 포함.
+Detailed instructions: 최신 운영 보정과 P1-T12를 함께 따른다. CMD는 uvicorn(PORT 환경변수)만 실행하고 migration·preflight는 서비스와 분리된 단일 Cloud Run Job으로 수행한다. 환경변수 표·Supabase/R2 준비 체크리스트·gcloud 명령·롤백 포함.
 Acceptance criteria: docker build + docker run으로 /health 200(기본값 SQLite+local), 문서만으로 배포 재현 가능.
 Test command: docker build -t receipt-beta . && docker run -d -p 8080:8080 receipt-beta && curl -f http://localhost:8080/health
-Do not do: Kubernetes, Terraform, CI/CD, docker-compose 스택 금지.
+Do not do: Kubernetes, Terraform, docker-compose 스택 금지. CI는 Phase 5 품질 게이트 범위만 유지한다.
 ```
 
 ```text
@@ -381,7 +382,7 @@ Do not do: 검증 불가한 주장 금지.
 | OCR/LLM 처리 | MockExtractor(정규식)만. 실제 OCR/LLM은 추출기 인터페이스 뒤 — Phase 2 | 베타 핵심 검증 대상은 "이력·다운로드가 있는 서비스 흐름"이지 추출 정확도가 아님. API 비용 0원으로 개발·테스트 무제한. |
 | Excel 생성 | openpyxl, export_bytes(메모리) → Storage 저장 | 요구 서식(단일 시트 11열)에 충분. 요청 시 생성 + 캐시(object key)로 저장소·연산 모두 절약. |
 | 테스트 | pytest + TestClient, SQLite in-memory + LocalStorage(tmp_path) | 외부 의존 0으로 전체 스위트가 수십 초 내 완주 — 혼자 개발할 때 회귀 확인 비용이 낮아야 리팩터링이 가능. |
-| 배포 | Dockerfile 단일 컨테이너, 시작 시 alembic upgrade, 수동 gcloud 배포 | CI/CD는 배포 빈도가 낮은 베타에 과투자. 문서화된 수동 절차 + 리비전 롤백이면 충분. |
+| 배포 | Dockerfile 단일 비루트 컨테이너, 별도 migration/preflight Job, no-traffic candidate 후 수동 gcloud 전환 | 서비스 시작 경로의 경합을 없애고, GitHub Actions의 SQLite/Postgres/runtime smoke를 통과한 동일 digest만 문서화된 절차로 전환한다. |
 
 ---
 

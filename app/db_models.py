@@ -24,6 +24,8 @@ class User(SQLModel, table=True):
 
 
 class AnalysisJob(SQLModel, table=True):
+    __table_args__ = {"sqlite_autoincrement": True}
+
     id: int | None = Field(default=None, primary_key=True)
     user_id: int = Field(foreign_key="user.id", index=True)
     status: str = "completed"
@@ -43,6 +45,14 @@ class AnalysisJob(SQLModel, table=True):
     completed_at: datetime | None = None
     source_digest: str | None = Field(default=None, max_length=64)
     deletion_started_at: datetime | None = None
+    created_at: datetime = Field(default_factory=utc_now, index=True)
+
+
+class UsageEvent(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", index=True)
+    job_id: int = Field(unique=True)
+    source_type: str
     created_at: datetime = Field(default_factory=utc_now, index=True)
 
 
@@ -66,7 +76,7 @@ class ApprovalRequest(SQLModel, table=True):
     revision_id: int = Field(foreign_key="voucherrevision.id", unique=True, index=True)
     requested_by_id: int = Field(foreign_key="user.id", index=True)
     status: str = Field(default="pending", index=True)
-    reviewed_by_id: int | None = Field(default=None, foreign_key="user.id")
+    reviewed_by_id: int | None = Field(default=None, foreign_key="user.id", index=True)
     review_comment: str | None = None
     requested_at: datetime = Field(default_factory=utc_now)
     decided_at: datetime | None = None
@@ -107,6 +117,16 @@ def _prevent_audit_event_update(mapper, connection, target) -> None:
 @event.listens_for(AuditEvent, "before_delete")
 def _prevent_audit_event_delete(mapper, connection, target) -> None:
     raise RuntimeError("audit events are append-only")
+
+
+@event.listens_for(UsageEvent, "before_update")
+def _prevent_usage_event_update(mapper, connection, target) -> None:
+    raise RuntimeError("usage events are append-only")
+
+
+@event.listens_for(UsageEvent, "before_delete")
+def _prevent_usage_event_delete(mapper, connection, target) -> None:
+    raise RuntimeError("usage events are append-only")
 
 
 @event.listens_for(VoucherRevision, "before_update")

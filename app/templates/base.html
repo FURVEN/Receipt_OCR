@@ -16,7 +16,7 @@
       <nav aria-label="주요 메뉴">
         <a href="/dashboard" {% if request.url.path == '/dashboard' or request.url.path.startswith('/jobs/') and request.url.path != '/jobs/new' and not (is_review_context|default(false)) %}aria-current="page"{% endif %}>분석 이력</a>
         <a href="/jobs/new" {% if request.url.path == '/jobs/new' %}aria-current="page"{% endif %}>새 분석</a>
-        {% if current_user.is_admin %}<a href="/admin" {% if request.url.path == '/admin' %}aria-current="page"{% endif %}>관리자</a>{% endif %}
+        {% if current_user.is_admin %}<a href="/admin" {% if request.url.path.startswith('/admin') %}aria-current="page"{% endif %}>관리자</a>{% endif %}
         {% if current_user.is_approver %}<a href="/approvals" {% if request.url.path.startswith('/approvals') or (is_review_context|default(false)) %}aria-current="page"{% endif %}>승인함</a>{% endif %}
         <span class="account-label" title="현재 로그인 계정">{{ current_user.email }}</span>
         <form action="/logout" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="link-button" type="submit">로그아웃</button></form>
@@ -27,7 +27,7 @@
   <main id="main-content" tabindex="-1">
     <div class="beta-notice" role="note">
       <strong>AI 보조 Private Beta</strong><span>결과는 원본 증빙과 대조해 확인해 주세요.</span>
-      {% if ocr_provider == 'mock' and llm_provider == 'mock' %}<span class="mode-badge">Mock 모드</span>{% endif %}
+      {% if ocr_provider == 'mock' or llm_provider == 'mock' or integration_provider in ['disabled', 'dry_run'] %}<span class="mode-badge">OCR {{ 'Mock' if ocr_provider == 'mock' else '연동' }} · LLM {{ 'Mock' if llm_provider == 'mock' else '연동' }} · ERP {{ '비활성' if integration_provider == 'disabled' else 'Dry-run' }}</span>{% endif %}
     </div>
     {% if flash %}<p class="alert alert-{{ flash.tone }}" role="status">{{ flash.message }}</p>{% endif %}
     {% block content %}{% endblock %}

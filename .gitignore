@@ -4,6 +4,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 app.db
-outputs/*.xlsx
+outputs/*
+!outputs/.gitkeep
 storage/*
 !storage/.gitkeep

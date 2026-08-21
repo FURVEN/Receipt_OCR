@@ -5,7 +5,7 @@ from sqlmodel import Session, select
 
 from app.db_models import AnalysisJob, ApprovalRequest, VoucherRevision
 from app.main import app, get_document_extractor_backend, settings
-from app.models import ExtractedDocument
+from app.models import ApprovalSnapshot, ExtractedDocument
 from app.services.document_extractor import (
     ExtractionRequest,
     ExtractionUnavailableError,
@@ -107,6 +107,38 @@ def test_owner_can_download_private_source(user_client, samples):
     assert response.status_code == 200
     assert response.content == samples[0]["raw_text"].encode("utf-8")
     assert f"source_{job_id}.txt" in response.headers["content-disposition"]
+
+
+def test_cp949_source_integrity_survives_download_and_approval(
+    user_client,
+    samples,
+    test_engine,
+):
+    source_bytes = samples[0]["raw_text"].encode("cp949")
+    created = user_client.post(
+        "/jobs",
+        files={"file": ("receipt-cp949.txt", source_bytes, "text/plain")},
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    job_id = int(created.headers["location"].rsplit("/", 1)[-1])
+
+    downloaded = user_client.get(f"/jobs/{job_id}/source")
+    assert downloaded.status_code == 200
+    assert downloaded.content == source_bytes
+    requested = user_client.post(f"/jobs/{job_id}/approval-request")
+    assert requested.status_code == 200
+
+    with Session(test_engine) as session:
+        job = session.get(AnalysisJob, job_id)
+        revision = session.exec(
+            select(VoucherRevision).where(VoucherRevision.job_id == job_id)
+        ).one()
+        snapshot = ApprovalSnapshot.model_validate_json(revision.payload_json)
+        expected_digest = hashlib.sha256(source_bytes).hexdigest()
+        assert job.source_digest == expected_digest
+        assert snapshot.source_digest == expected_digest
+        assert snapshot.source_digest_kind == "original_binary"
 
 
 def test_upload_png_creates_completed_job_with_extractor(user_client, test_engine):

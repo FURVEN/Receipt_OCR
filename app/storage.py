@@ -3,6 +3,8 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from uuid import uuid4
 
+from botocore.config import Config
+
 from app.config import Settings
 
 
@@ -59,11 +61,13 @@ class LocalStorage(StorageBackend):
             path.unlink()
 
     def check_ready(self) -> None:
-        key = ".readiness/probe"
-        self.save(key, b"ok")
-        if self.load(key) != b"ok":
-            raise OSError("local storage readiness probe failed")
-        self.delete(key)
+        key = f".readiness/{uuid4().hex}.probe"
+        try:
+            self.save(key, b"ok")
+            if self.load(key) != b"ok":
+                raise OSError("local storage readiness probe failed")
+        finally:
+            self.delete(key)
 
 
 class S3Storage(StorageBackend):
@@ -78,6 +82,14 @@ class S3Storage(StorageBackend):
             endpoint_url=settings.s3_endpoint_url,
             aws_access_key_id=settings.s3_access_key_id,
             aws_secret_access_key=settings.s3_secret_access_key,
+            config=Config(
+                connect_timeout=settings.s3_connect_timeout_seconds,
+                read_timeout=settings.s3_read_timeout_seconds,
+                retries={
+                    "mode": "standard",
+                    "total_max_attempts": settings.s3_retry_max_attempts,
+                },
+            ),
         )
 
     def save(self, key: str, data: bytes) -> None:

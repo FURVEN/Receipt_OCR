@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}데이터 보존 정리{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <p class="eyebrow">운영 · 명시적 실행</p>
+    <h1>데이터 보존 정리</h1>
+    <p>승인 이력이 없는 완료·실패 분석 중 {{ retention_days }}일이 지난 항목만 현재 정책으로 다시 확인해 정리합니다.</p>
+  </div>
+</div>
+{% include "admin_nav.html" %}
+
+{% if not purge_enabled %}<p class="alert alert-warning" role="status"><strong>실행 잠금 상태</strong> — 미리보기만 가능합니다. 운영 환경에서 RETENTION_PURGE_ENABLED를 명시적으로 활성화해야 삭제할 수 있습니다.</p>{% endif %}
+
+<section class="summary-grid" aria-label="보존 정리 요약">
+  <article class="metric-card"><span>보존 기간</span><strong>{{ retention_days }}일</strong></article>
+  <article class="metric-card"><span>기준 시각</span><strong>{{ preview.cutoff|local_datetime }} KST 이전</strong></article>
+  <article class="metric-card accent"><span>현재 적격 항목</span><strong>{{ preview.eligible_count }}건</strong></article>
+  <article class="metric-card"><span>1회 최대 처리</span><strong>{{ batch_size }}건</strong></article>
+</section>
+
+<section class="panel">
+  <div class="section-heading"><div><p class="eyebrow">미리보기</p><h2>오래된 항목 최대 20건</h2></div><span class="status-badge neutral">읽기 전용</span></div>
+  <p class="muted">이 목록은 참고용입니다. 실행 시 서버가 현재 시각과 정책으로 후보를 다시 조회하며, 전표 버전이 생긴 항목은 제외합니다.</p>
+  {% if preview.rows %}
+  <div class="table-wrap" role="region" tabindex="0" aria-label="보존 정리 미리보기">
+    <table><caption class="sr-only">보존 정리 적격 항목 중 가장 오래된 최대 20건</caption><thead><tr><th scope="col">분석 ID</th><th scope="col">상태</th><th scope="col">입력 방식</th><th scope="col">종료 시각</th><th scope="col">경과</th></tr></thead>
+    <tbody>{% for row in preview.rows %}<tr><td>#{{ row.job_id }}</td><td>{{ status_labels.get(row.status, '기타') }} <code>{{ row.status }}</code></td><td>{{ source_type_labels.get(row.source_type, '기타') }} <code>{{ row.source_type }}</code></td><td>{{ row.terminal_at|local_datetime }} KST</td><td>{{ row.age_days }}일</td></tr>{% endfor %}</tbody></table>
+  </div>
+  {% else %}<p class="empty-inline">현재 정책에 해당하는 분석이 없습니다.</p>{% endif %}
+</section>
+
+<section class="panel danger-zone">
+  <p class="eyebrow">보호된 일괄 작업</p><h2>만료된 미승인 분석 정리</h2>
+  <p>각 항목은 원본·Excel과 Job 내용을 삭제하지만 사용량·감사 최소 메타데이터는 운영 안전을 위해 유지합니다. 일부 Storage 작업이 실패하면 삭제 대기 상태를 남기며 관리자 복구 작업으로 마무리해야 합니다. 승인용 전표 버전이 있는 분석은 정리하지 않습니다.</p>
+  <form action="/admin/retention/purge" method="post" data-protected-action>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="retention-confirmation">실행하려면 <code>{{ confirmation_phrase }}</code>를 정확히 입력하세요</label>
+    <input id="retention-confirmation" name="confirmation" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" required {% if not purge_enabled or preview.eligible_count == 0 %}disabled{% endif %}>
+    <button class="danger" type="submit" {% if not purge_enabled or preview.eligible_count == 0 %}disabled{% endif %}>최대 {{ batch_size }}건 정리</button>
+    <span class="processing-status" role="status" aria-live="polite"></span>
+  </form>
+</section>
+
+<section class="panel policy-content"><h2>삭제 범위 안내</h2><p>이 작업은 현재 서비스 DB와 비공개 Storage만 정리합니다. 클라우드 백업과 외부 OCR·LLM Provider의 보존 데이터는 각각의 별도 정책을 따릅니다.</p></section>
+{% endblock %}
