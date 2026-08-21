@@ -1,4 +1,5 @@
 import sys
+from getpass import getpass
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -13,10 +14,11 @@ from app.db_models import User
 
 
 def main() -> int:
-    if len(sys.argv) != 3:
-        print("Usage: python scripts/create_admin.py <email> <password>")
+    if len(sys.argv) != 2:
+        print("Usage: python scripts/create_admin.py <email>")
         return 2
-    email, password = sys.argv[1].strip().lower(), sys.argv[2]
+    email = sys.argv[1].strip().lower()
+    password = getpass("Admin password: ")
     if len(password) < 8 or len(password.encode("utf-8")) > 72:
         print("Password must be 8 or more characters and at most 72 UTF-8 bytes.")
         return 2

@@ -18,7 +18,7 @@ def test_signup_then_dashboard(client):
         data={"email": "new@example.com", "password": "password123", "invite_code": "REDACTED_LEGACY_INVITE_CODE"},
     )
     assert response.status_code == 200
-    assert "내 분석 이력" in response.text
+    assert "분석 이력" in response.text
 
 
 def test_wrong_password_has_generic_message(client, test_engine):

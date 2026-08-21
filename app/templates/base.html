@@ -3,24 +3,34 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Receipt Automation{% endblock %}</title>
+  <title>{% block title %}전표 도우미{% endblock %} | 전표 도우미</title>
   <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
+  <script src="{{ url_for('static', path='app.js') }}" defer></script>
 </head>
 <body>
-  <header>
-    <a class="brand" href="/">AI Receipt-to-Voucher</a>
-    {% if current_user %}
-    <nav>
-      <a href="/dashboard">Dashboard</a>
-      <a href="/jobs/new">새 분석</a>
-      {% if current_user.is_admin %}<a href="/admin">관리자</a>{% endif %}
-      <form action="/logout" method="post"><button class="link-button" type="submit">로그아웃</button></form>
-    </nav>
-    {% endif %}
+  <a class="skip-link" href="#main-content">본문으로 건너뛰기</a>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="/" aria-label="전표 도우미 홈"><span class="brand-mark" aria-hidden="true">R</span><span>전표 도우미</span></a>
+      {% if current_user %}
+      <nav aria-label="주요 메뉴">
+        <a href="/dashboard" {% if request.url.path == '/dashboard' or request.url.path.startswith('/jobs/') and request.url.path != '/jobs/new' %}aria-current="page"{% endif %}>분석 이력</a>
+        <a href="/jobs/new" {% if request.url.path == '/jobs/new' %}aria-current="page"{% endif %}>새 분석</a>
+        {% if current_user.is_admin %}<a href="/admin" {% if request.url.path == '/admin' %}aria-current="page"{% endif %}>관리자</a>{% endif %}
+        <span class="account-label" title="현재 로그인 계정">{{ current_user.email }}</span>
+        <form action="/logout" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="link-button" type="submit">로그아웃</button></form>
+      </nav>
+      {% endif %}
+    </div>
   </header>
-  <main>
-    <p class="beta-notice">Mock 기반 Private Beta · 실제 회계·세무 검증 시스템이 아닙니다.</p>
+  <main id="main-content" tabindex="-1">
+    <div class="beta-notice" role="note">
+      <strong>AI 보조 Private Beta</strong><span>결과는 원본 증빙과 대조해 확인해 주세요.</span>
+      {% if ocr_provider == 'mock' and llm_provider == 'mock' %}<span class="mode-badge">Mock 모드</span>{% endif %}
+    </div>
+    {% if flash %}<p class="alert alert-{{ flash.tone }}" role="status">{{ flash.message }}</p>{% endif %}
     {% block content %}{% endblock %}
   </main>
+  <footer><p>전표 도우미 Private Beta · 실제 회계·세무 판단은 담당자가 최종 확인합니다. · <a href="/privacy">데이터 취급 안내</a></p></footer>
 </body>
 </html>

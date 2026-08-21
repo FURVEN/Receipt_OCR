@@ -1,19 +1,20 @@
 {% extends "base.html" %}
-{% block title %}Dashboard{% endblock %}
+{% block title %}분석 이력{% endblock %}
 {% block content %}
-<div class="heading-row"><h1>내 분석 이력</h1><a class="button" href="/jobs/new">새 분석</a></div>
+<div class="page-header"><div><p class="eyebrow">내 작업 공간</p><h1>분석 이력</h1><p>최근 50건의 분석 결과를 확인하고 Excel 전표 초안을 내려받을 수 있습니다.</p></div><a class="button" href="/jobs/new">새 분석</a></div>
 {% if rows %}
-<div class="table-wrap"><table>
-  <thead><tr><th>생성일시</th><th>유형</th><th>거래처</th><th>합계금액</th><th>검증결과</th><th>상태</th><th></th></tr></thead>
+<div class="table-wrap panel" role="region" tabindex="0" aria-label="분석 이력 표"><table>
+  <caption class="sr-only">내 영수증 분석 이력</caption>
+  <thead><tr><th scope="col">생성일시</th><th scope="col">유형</th><th scope="col">거래처</th><th scope="col">합계금액</th><th scope="col">검증결과</th><th scope="col">상태</th><th scope="col"><span class="sr-only">작업</span></th></tr></thead>
   <tbody>{% for row in rows %}<tr>
-    <td>{{ row.job.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+    <td>{{ row.job.created_at|local_datetime }} KST</td>
     <td>{{ {'file': 'TXT', 'image': '이미지', 'pdf': 'PDF'}.get(row.job.source_type, '텍스트') }}</td>
-    <td>{{ row.vendor }}</td><td>{% if row.total is number %}{{ '{:,}'.format(row.total) }}{% else %}-{% endif %}</td>
-    <td><span class="badge {{ row.validation }}">{{ row.validation }}</span></td>
-    <td>{{ row.job.status }}</td><td><a href="/jobs/{{ row.job.id }}">상세</a></td>
+    <td>{{ row.vendor }}</td><td>{% if row.total is number %}{{ '{:,}'.format(row.total) }}원{% else %}-{% endif %}</td>
+    <td><span class="status-badge {{ row.validation }}">{{ row.validation_label }}</span></td>
+    <td><span class="status-badge {{ row.job.status }}">{{ row.status_label }}</span></td><td><a href="/jobs/{{ row.job.id }}" aria-label="분석 {{ row.job.id }} 상세 보기">상세 보기</a></td>
   </tr>{% endfor %}</tbody>
 </table></div>
 {% else %}
-<section class="empty"><p>아직 분석 이력이 없습니다.</p><a class="button" href="/jobs/new">첫 분석 시작</a></section>
+<section class="empty panel"><div class="empty-icon" aria-hidden="true">⌁</div><h2>아직 분석 이력이 없습니다</h2><p>OCR 텍스트를 붙여 넣거나 문서를 업로드해 첫 전표 초안을 만들어 보세요.</p><a class="button" href="/jobs/new">첫 분석 시작</a></section>
 {% endif %}
 {% endblock %}
