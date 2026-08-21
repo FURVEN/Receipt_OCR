@@ -1,0 +1,17 @@
+fastapi
+uvicorn[standard]
+jinja2
+pydantic
+pydantic-settings
+openpyxl
+python-dotenv
+pytest
+httpx
+python-multipart
+sqlmodel
+alembic
+passlib[bcrypt]
+bcrypt<4.1
+itsdangerous
+boto3
+psycopg[binary]

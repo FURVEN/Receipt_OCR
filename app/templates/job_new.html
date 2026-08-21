@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}새 분석{% endblock %}
+{% block content %}
+<h1>새 영수증 분석</h1>
+<p>오늘 사용량: {{ usage }} / {{ limit }}</p>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+<section class="sample-links">
+  <strong>샘플 불러오기:</strong>
+  {% for sample in samples %}<a href="/jobs/new?sample={{ sample.id }}">{{ sample.name }}</a>{% endfor %}
+</section>
+<form method="post" action="/jobs" enctype="multipart/form-data">
+  <label>OCR 텍스트
+    <textarea name="raw_text" rows="14" placeholder="영수증 OCR 텍스트를 붙여 넣으세요">{{ raw_text }}</textarea>
+  </label>
+  <label>.txt 파일 (선택)<input type="file" name="file" accept=".txt,text/plain"></label>
+  <button type="submit">분석 실행</button>
+</form>
+{% endblock %}
