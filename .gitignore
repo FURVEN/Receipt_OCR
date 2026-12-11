@@ -8,3 +8,6 @@ outputs/*
 !outputs/.gitkeep
 storage/*
 !storage/.gitkeep
+
+# Local AI session transcripts may contain confidential data.
+/*-local-command-caveat*.txt
