@@ -1,3 +1,4 @@
+from app.config import get_settings
 from sqlmodel import Session, select
 
 from app.db_models import User
@@ -15,7 +16,7 @@ def test_signup_rejects_wrong_invite(client):
 def test_signup_then_dashboard(client):
     response = client.post(
         "/signup",
-        data={"email": "new@example.com", "password": "password123", "invite_code": "REDACTED_LEGACY_INVITE_CODE"},
+        data={"email": "new@example.com", "password": "password123", "invite_code": get_settings().invite_code},
     )
     assert response.status_code == 200
     assert "내 분석 이력" in response.text
@@ -36,7 +37,7 @@ def test_duplicate_email(client, test_engine):
     create_user(test_engine, "duplicate@example.com")
     response = client.post(
         "/signup",
-        data={"email": "duplicate@example.com", "password": "password123", "invite_code": "REDACTED_LEGACY_INVITE_CODE"},
+        data={"email": "duplicate@example.com", "password": "password123", "invite_code": get_settings().invite_code},
     )
     assert response.status_code == 400
 
@@ -61,7 +62,7 @@ def test_inactive_account_cannot_login(client, test_engine):
 def test_password_is_hashed(client, test_engine):
     client.post(
         "/signup",
-        data={"email": "hash@example.com", "password": "password123", "invite_code": "REDACTED_LEGACY_INVITE_CODE"},
+        data={"email": "hash@example.com", "password": "password123", "invite_code": get_settings().invite_code},
     )
     with Session(test_engine) as session:
         user = session.exec(select(User).where(User.email == "hash@example.com")).one()

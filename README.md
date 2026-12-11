@@ -45,11 +45,12 @@ python -m venv .venv
 # Windows: .venv\Scripts\activate
 # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
+# Copy .env.example to .env and configure SECRET_KEY and INVITE_CODE first.
 alembic upgrade head
 python run.py
 ```
 
-브라우저에서 `http://127.0.0.1:8000`에 접속합니다. `.env`가 없어도 SQLite(`app.db`)와 LocalStorage(`storage/`)로 실행됩니다. 기본 초대코드는 개발용 `REDACTED_LEGACY_INVITE_CODE`이며 운영에서는 반드시 변경해야 합니다.
+브라우저에서 `http://127.0.0.1:8000`에 접속합니다. `.env.example`을 `.env`로 복사한 후 무작위로 생성한 `SECRET_KEY`(32자 이상)와 `INVITE_CODE`(12자 이상)를 설정해야 실행됩니다. 예를 들어 `python -c "import secrets; print(secrets.token_urlsafe(48))"`로 각각 별도 값을 생성하세요. SQLite(`app.db`) 및 LocalStorage(`storage/`)는 기본 설정입니다. `.env`는 커밋하지 마세요.
 
 최초 관리자는 마이그레이션 후 생성합니다.
 

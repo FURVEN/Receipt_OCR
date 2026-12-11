@@ -56,8 +56,8 @@ Files to create or modify:
 Detailed instructions:
 1. app/config.py Settings에 추가 (전부 기본값 있음 — .env 없이 로컬 동작):
    database_url: str = "sqlite:///./app.db"
-   secret_key: str = "REDACTED_LEGACY_SESSION_KEY"
-   invite_code: str = "REDACTED_LEGACY_INVITE_CODE"
+   secret_key: str  # required environment variable
+   invite_code: str  # required environment variable
    storage_backend: str = "local"        # "local" | "s3"
    storage_local_dir: str = "./storage"
    s3_endpoint_url / s3_bucket / s3_access_key_id / s3_secret_access_key: str | None = None

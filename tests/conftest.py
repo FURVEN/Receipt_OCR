@@ -1,4 +1,6 @@
 import json
+import os
+import secrets
 from collections.abc import Generator
 from pathlib import Path
 
@@ -6,6 +8,9 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
+
+os.environ["SECRET_KEY"] = secrets.token_urlsafe(48)
+os.environ["INVITE_CODE"] = secrets.token_urlsafe(24)
 
 from app.auth import hash_password
 from app.db import get_session

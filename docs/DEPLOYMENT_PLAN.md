@@ -9,7 +9,7 @@ Google Cloud Run에 FastAPI 단일 컨테이너를 배포하고, Supabase Postgr
 | `APP_ENV` | 예 | `dev` | `prod`; Secure 세션 쿠키 활성화 |
 | `DATABASE_URL` | 예 | `sqlite:///./app.db` | Supabase Postgres 직접 연결 문자열. `postgresql+psycopg://` 형식 권장 |
 | `SECRET_KEY` | 예 | 개발용 문자열 | 32바이트 이상의 암호학적 난수. Secret Manager 사용 |
-| `INVITE_CODE` | 예 | `REDACTED_LEGACY_INVITE_CODE` | 베타 사용자에게 별도 전달할 강한 값 |
+| `INVITE_CODE` | 예 | 별도 환경변수로 지정 | 베타 사용자에게 별도 전달할 강한 값 |
 | `STORAGE_BACKEND` | 예 | `local` | 운영은 `s3` |
 | `STORAGE_LOCAL_DIR` | 아니요 | `./storage` | 로컬 전용 |
 | `S3_ENDPOINT_URL` | 예 | 빈 값 | R2 또는 Supabase Storage S3 endpoint |
